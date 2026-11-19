@@ -51,15 +51,12 @@ export interface BotTab {
   title: string;
 }
 
-export class Computer extends DurableObject<Env> {}
-
 export class SharedComputer extends DurableObject<Env> {
   #browserQueue: Promise<unknown> = Promise.resolve();
+  #lifecycle: Promise<unknown> = Promise.resolve();
 
   status(): ComputerStatus {
-    const running = this.#container().running;
-    if (running) this.#touch();
-    return { running };
+    return { running: this.#container().running };
   }
 
   async start(): Promise<ComputerStatus> {
@@ -68,17 +65,19 @@ export class SharedComputer extends DurableObject<Env> {
   }
 
   async stop(): Promise<ComputerStatus> {
-    await this.#sleep();
+    await this.#locked(() => this.#sleep());
     return { running: false };
   }
 
   async reset(wipe: boolean): Promise<ComputerStatus> {
-    const container = this.#container();
-    if (container.running) await container.destroy();
-    this.ctx.storage.kv.delete("snapshot");
-    this.ctx.storage.kv.delete("tabs");
-    this.ctx.storage.kv.delete("chromeRestoreFailed");
-    if (wipe) await deleteBackups(this.env.FILES);
+    await this.#locked(async () => {
+      const container = this.#container();
+      if (container.running) await container.destroy();
+      this.ctx.storage.kv.delete("snapshot");
+      this.ctx.storage.kv.delete("tabs");
+      this.ctx.storage.kv.delete("chromeRestoreFailed");
+      if (wipe) await deleteBackups(this.env.FILES);
+    });
     return { running: false };
   }
 
@@ -134,13 +133,21 @@ export class SharedComputer extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    if (!this.#container().running) return;
-    const lastActive = this.ctx.storage.kv.get<number>("lastActive") ?? 0;
-    if (Date.now() - lastActive >= idleMs) {
-      await this.#sleep();
-      return;
-    }
-    await this.ctx.storage.setAlarm(Date.now() + idleCheckMs);
+    await this.#locked(async () => {
+      if (!this.#container().running) return;
+      const lastActive = this.ctx.storage.kv.get<number>("lastActive") ?? 0;
+      if (Date.now() - lastActive >= idleMs) {
+        await this.#sleep();
+        return;
+      }
+      await this.ctx.storage.setAlarm(Date.now() + idleCheckMs);
+    });
+  }
+
+  #locked<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#lifecycle.then(work);
+    this.#lifecycle = run.catch(() => undefined);
+    return run;
   }
 
   #container(): Container {
@@ -165,29 +172,30 @@ export class SharedComputer extends DurableObject<Env> {
   }
 
   async #listTabs(): Promise<BotTab[]> {
-    const open = tabListSchema.parse(JSON.parse(await this.#runBrowserScript({ list: true }))).tabs;
+    const open = tabListSchema.parse(JSON.parse(await this.#runBrowserScript({ list: true }, false))).tabs;
     return Object.entries(this.#tabs()).flatMap(([botId, targetId]) => {
       const tab = open.find((candidate) => candidate.targetId === targetId);
       return tab === undefined ? [] : [{ botId, url: tab.url, title: tab.title }];
     });
   }
 
-  #runBrowserScript(request: unknown): Promise<string> {
+  #runBrowserScript(request: unknown, touch = true): Promise<string> {
     return this.#runWithInput(
       ["timeout", "--kill-after=5", String(browserActionSeconds), "node", "--experimental-websocket", "--input-type=module", "-e", browserTabScript],
       new TextEncoder().encode(JSON.stringify(request)),
+      touch,
     );
   }
 
-  async #runWithInput(argv: string[], input: Uint8Array): Promise<string> {
-    const container = await this.#ensureReady();
+  async #runWithInput(argv: string[], input: Uint8Array, touch = true): Promise<string> {
+    const container = await this.#ensureReady(touch);
     const process = await container.exec(argv, { stdin: "pipe" });
     const writer = process.stdin?.getWriter();
     if (writer === undefined) throw new Error(`${argv[0] ?? "The command"} has no stdin`);
     await writer.write(input);
     await writer.close();
     const result = await process.output();
-    this.#touch();
+    if (touch) this.#touch();
     const decoder = new TextDecoder();
     if (result.exitCode !== 0) throw new Error(decoder.decode(result.stderr).slice(-maxOutputChars) || `exit code ${result.exitCode}`);
     return decoder.decode(result.stdout);
@@ -251,13 +259,15 @@ export class SharedComputer extends DurableObject<Env> {
     return false;
   }
 
-  async #ensureReady(): Promise<Container> {
-    const container = this.#container();
-    if (!container.running) await this.#boot(container);
-    await container.setInactivityTimeout(inactivitySafetyMs);
-    if (!(await this.#waitUntilReady(container))) throw new Error("The computer did not start in time");
-    this.#touch();
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + idleCheckMs);
-    return container;
+  #ensureReady(touch = true): Promise<Container> {
+    return this.#locked(async () => {
+      const container = this.#container();
+      if (!container.running) await this.#boot(container);
+      await container.setInactivityTimeout(inactivitySafetyMs);
+      if (!(await this.#waitUntilReady(container))) throw new Error("The computer did not start in time");
+      if (touch) this.#touch();
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + idleCheckMs);
+      return container;
+    });
   }
 }

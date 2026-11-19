@@ -48,6 +48,11 @@ export class Group extends DurableObject<Env> {
     this.ctx.storage.kv.put("profile", { ...this.#profile(), name });
   }
 
+  removeMember(id: string): void {
+    const profile = this.#profile();
+    this.ctx.storage.kv.put("profile", { ...profile, memberIds: profile.memberIds.filter((member) => member !== id) });
+  }
+
   async destroy(): Promise<void> {
     await this.ctx.storage.deleteAll();
   }

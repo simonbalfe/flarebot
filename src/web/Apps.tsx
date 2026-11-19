@@ -86,15 +86,21 @@ export function AppLibrary({ apps, categories, onAdd, onClose }: { apps: AppEntr
   );
 }
 
-export function ConnectCard({ request, onConnect, onDismiss }: { request: ConnectionRequestSummary; onConnect: () => void; onDismiss: () => void }) {
+export function ConnectCard({ request, onConnect, onDismiss }: { request: ConnectionRequestSummary; onConnect: () => Promise<boolean>; onDismiss: () => void }) {
   const [busy, setBusy] = useState(false);
+  const connect = () => {
+    setBusy(true);
+    void onConnect().then((done) => {
+      if (!done) setBusy(false);
+    }, () => setBusy(false));
+  };
   return (
     <Confirmation>
       <ConfirmationLabel icon={<PlugsConnectedIcon size={14} weight="fill" />}>Connect app</ConfirmationLabel>
       <ConfirmationTitle>{request.name}</ConfirmationTitle>
       {request.reason === "" ? null : <span>{request.reason}</span>}
       <ConfirmationActions>
-        <ConfirmationAction variant="action" disabled={busy} onClick={() => { setBusy(true); onConnect(); }}>Connect</ConfirmationAction>
+        <ConfirmationAction variant="action" disabled={busy} onClick={connect}>Connect</ConfirmationAction>
         <ConfirmationAction variant="secondary" disabled={busy} onClick={onDismiss}>Dismiss</ConfirmationAction>
       </ConfirmationActions>
     </Confirmation>

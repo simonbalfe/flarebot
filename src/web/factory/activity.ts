@@ -15,6 +15,7 @@ const toolStations: Record<string, Station> = {
   screenshot: "computer",
   click: "computer",
   type_text: "computer",
+  type_secret: "computer",
   press_key: "computer",
   scroll: "computer",
   open_url: "computer",

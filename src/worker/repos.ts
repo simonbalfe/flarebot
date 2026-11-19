@@ -1,7 +1,7 @@
 import { computerName } from "./env";
 
 const repoNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const tokenTtlSeconds = 600;
+export const tokenTtlSeconds = 600;
 const gitTimeoutSeconds = 300;
 
 export interface RepoBot {
@@ -22,11 +22,16 @@ const cloneScript = `
 set -e
 path="$1"; remote="$2"; name="$3"; email="$4"; branch="$5"
 tmp="$(mktemp -d)"
+moved=0
+cleanup() {
+  code=$?
+  rm -rf "$tmp"
+  if [ "$code" != 0 ] && [ "$moved" = 1 ]; then rm -rf "$path/.git"; fi
+  exit "$code"
+}
+trap cleanup EXIT
 git clone -q --no-checkout "$remote" "$tmp/repo"
-mkdir -p "$path"
-mv "$tmp/repo/.git" "$path/.git"
-rm -rf "$tmp"
-cd "$path"
+cd "$tmp/repo"
 git config user.name "$name"
 git config user.email "$email"
 printf 'bin/\\n' >> .git/info/exclude
@@ -43,20 +48,15 @@ if [ -n "$branch" ]; then
     git symbolic-ref HEAD "refs/heads/$branch"
   fi
 fi
+mkdir -p "$path"
+mv "$tmp/repo/.git" "$path/.git"
+moved=1
+cd "$path"
 if git rev-parse -q --verify HEAD >/dev/null; then
   git reset -q
   git ls-files -d -z | xargs -0 -r git checkout --
 fi
 git status --short --branch
-`;
-
-const pullScript = `
-set -e
-path="$1"; remote="$2"
-git -C "$path" remote set-url origin "$remote"
-git -C "$path" fetch --prune origin
-if git -C "$path" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then git -C "$path" merge --ff-only '@{u}'; fi
-git -C "$path" status --short --branch
 `;
 
 const pushScript = `
@@ -83,6 +83,7 @@ const stateScript = `
 path="$1"
 if [ ! -d "$path/.git" ]; then echo '{"exists":false,"branch":"","dirty":false,"unpushed":0}'; exit 0; fi
 branch="$(git -C "$path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+branch="$(printf '%s' "$branch" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')"
 dirty=false; [ -n "$(git -C "$path" status --porcelain)" ] && dirty=true
 if git -C "$path" rev-parse '@{u}' >/dev/null 2>&1; then unpushed="$(git -C "$path" rev-list --count '@{u}..HEAD')"; else unpushed="$(git -C "$path" rev-list --count HEAD --not --remotes 2>/dev/null || echo 0)"; fi
 printf '{"exists":true,"branch":"%s","dirty":%s,"unpushed":%s}\n' "$branch" "$dirty" "$unpushed"
@@ -92,7 +93,7 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function computer(env: Env) {
+export function computer(env: Env) {
   return env.COMPUTER.getByName(computerName);
 }
 
@@ -171,10 +172,6 @@ export async function ensureClone(env: Env, bot: RepoBot, name: string, path: st
 
 export async function projectExists(env: Env, name: string): Promise<boolean> {
   return repoNamePattern.test(name) && (await repoExists(env, name));
-}
-
-export function pullClone(env: Env, name: string, path: string): Promise<RepoResult> {
-  return runGit(env, name, "read", pullScript, (remote) => [path, remote]);
 }
 
 export function mirrorClone(env: Env, name: string, path: string): Promise<RepoResult> {

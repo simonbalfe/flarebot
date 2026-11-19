@@ -20,7 +20,7 @@ import { type AppEnv, computerName, effortLabels, efforts, macName, modelLabels,
 
 export { WorkspaceServiceProxy } from "@cloudflare/computer";
 export { Bot } from "./bot";
-export { Computer, SharedComputer } from "./computer";
+export { SharedComputer } from "./computer";
 export { Group } from "./group";
 export { Mac } from "./mac";
 export { ModelContainer } from "./model-container";
@@ -31,6 +31,7 @@ const newBotBody = z.object({
   name: z.string().trim().min(1).max(60),
   role: roleSchema.default(""),
 });
+const editBotBody = z.object({ name: z.string().trim().min(1).max(60), role: roleSchema.optional() });
 const roleBody = z.object({ role: roleSchema });
 const groupNameBody = z.object({ name: z.string().trim().min(1).max(60) });
 const mcpServerBody = z.object({
@@ -39,7 +40,8 @@ const mcpServerBody = z.object({
   description: z.string().trim().max(300).default(""),
   token: z.string().trim().max(4000).default(""),
 });
-const botMcpBody = z.object({ serverIds: z.array(z.string()).max(50) });
+const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const botMcpBody = z.object({ serverIds: z.array(idSchema).max(50) });
 const cliName = z.string().regex(cliNamePattern);
 const cliQuery = z.object({ description: z.string().trim().max(300).default("") });
 const poolItemName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
@@ -56,7 +58,7 @@ const newThreadBody = z.object({ project: projectName.nullable().default(null) }
 const threadTitleBody = z.object({ title: z.string().trim().min(1).max(60) });
 const newGroupBody = z.object({
   name: z.string().trim().max(60).default(""),
-  botIds: z.array(z.string()).min(2).max(6),
+  botIds: z.array(idSchema).min(2).max(6),
 });
 const messageBody = z.object({ text: z.string().trim().min(1).max(20_000) });
 const modelBody = z.object({ model: z.enum(models) });
@@ -69,7 +71,7 @@ const fileQuery = z.object({
 const memoryBody = z.object({ text: z.string().trim().min(1).max(2000) });
 const skillTextBody = z.object({ markdown: z.string().min(1).max(200_000) });
 const cliDescription = z.string().trim().max(300).default("");
-const cliJsonBody = z.union([z.object({ description: cliDescription, script: z.string().min(1).max(2_000_000) }), z.object({ description: cliDescription, base64: z.base64().min(1) })]);
+const cliJsonBody = z.union([z.object({ description: cliDescription, script: z.string().min(1).max(2_000_000) }), z.object({ description: cliDescription, base64: z.base64().min(1).max(Math.ceil((maxUploadBytes * 4) / 3) + 4) })]);
 const browserActionBody = z.discriminatedUnion("type", [
   z.object({ type: z.literal("show") }),
   z.object({ type: z.literal("navigate"), url: z.url({ protocol: /^https?$/ }) }),
@@ -117,7 +119,8 @@ const app = new Hono<AppEnv>();
 
 app.onError((error, c) => {
   if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
-  if (error instanceof z.ZodError) return c.json({ error: error.issues.map((issue) => issue.message).join("; ") }, 400);
+  if (error instanceof SyntaxError) return c.json({ error: "Invalid JSON" }, 400);
+  if (error instanceof z.ZodError) return c.json({ error: error.issues.map((issue) => (issue.path.length === 0 ? issue.message : `${issue.path.join(".")}: ${issue.message}`)).join("; ") }, 400);
   console.error(error);
   return c.json({ error: "Internal error" }, 500);
 });
@@ -230,11 +233,12 @@ app.delete("/api/groups/:id", doc({ id: "deleteGroup", tag: "Groups", summary: "
   return c.body(null, 204);
 });
 
-app.patch("/api/bots/:id", doc({ id: "updateBot", tag: "Bots", summary: "Rename a Bot and set its role", body: newBotBody }), async (c) => {
-  const body = newBotBody.parse(await c.req.json());
+app.patch("/api/bots/:id", doc({ id: "updateBot", tag: "Bots", summary: "Rename a Bot and set its role", description: "role is left as it is when omitted.", body: editBotBody }), async (c) => {
+  const body = editBotBody.parse(await c.req.json());
   const id = c.req.param("id");
   await ownedBot(c.env, id);
-  await user(c.env).editBot(id, body);
+  const role = body.role ?? (await user(c.env).list()).find((bot) => bot.id === id)?.role ?? "";
+  await user(c.env).editBot(id, { name: body.name, role });
   return c.body(null, 204);
 });
 
@@ -302,7 +306,7 @@ app.post("/api/projects", doc({ id: "addProject", tag: "Projects", summary: "Add
 });
 
 app.delete("/api/projects/:name", doc({ id: "removeProject", tag: "Projects", summary: "Remove a project from the list" }), async (c) => {
-  await user(c.env).removeProject(c.req.param("name"));
+  await user(c.env).removeProject(projectName.parse(c.req.param("name")));
   return c.body(null, 204);
 });
 
@@ -404,7 +408,7 @@ app.delete("/api/push/devices", async (c) => {
 
 app.get("/api/mcp", doc({ id: "listMcpServers", tag: "MCP servers", summary: "List the remote MCP servers", returns: "servers: id, name, url, description and builtIn" }), async (c) => c.json({ servers: await user(c.env).mcpServers() }));
 
-app.post("/api/mcp", doc({ id: "addMcpServer", tag: "MCP servers", summary: "Add a remote MCP server", returns: "server and tools, the number of tools it offers", body: mcpServerBody }), async (c) => {
+app.post("/api/mcp", requireApp, doc({ id: "addMcpServer", tag: "MCP servers", summary: "Add a remote MCP server", returns: "server and tools, the number of tools it offers", body: mcpServerBody }), async (c) => {
   const body = mcpServerBody.parse(await c.req.json());
   const result = await user(c.env).addMcpServer(body);
   return result.ok ? c.json({ server: result.server, tools: result.tools }, 201) : c.json({ error: result.error }, 400);
@@ -494,7 +498,7 @@ app.delete("/api/mcp/:id", doc({ id: "removeMcpServer", tag: "MCP servers", summ
   return c.body(null, 204);
 });
 
-app.put("/api/bots/:id/mcp", doc({ id: "setBotMcpServers", tag: "Bots", summary: "Choose which MCP servers a Bot can use", returns: "servers: the enabled servers", body: botMcpBody }), async (c) => {
+app.put("/api/bots/:id/mcp", requireApp, doc({ id: "setBotMcpServers", tag: "Bots", summary: "Choose which MCP servers a Bot can use", returns: "servers: the enabled servers", body: botMcpBody }), async (c) => {
   const body = botMcpBody.parse(await c.req.json());
   const bot = await ownedBot(c.env, c.req.param("id"));
   return c.json({ servers: await bot.setMcpServers(body.serverIds) });
@@ -604,16 +608,23 @@ function cliFromJson(body: z.infer<typeof cliJsonBody>): { description: string; 
   return { description: body.description, contents };
 }
 
-async function uploadBody(c: Context<AppEnv>): Promise<Uint8Array> {
+async function cappedBody(c: Context<AppEnv>): Promise<Uint8Array> {
+  const declared = Number(c.req.header("content-length") ?? "0");
+  if (declared > maxUploadBytes) throw new HTTPException(413, { message: "Uploads are limited to 30 MB" });
   const contents = new Uint8Array(await c.req.arrayBuffer());
-  if (contents.length === 0) throw new HTTPException(400, { message: "The file is empty" });
   if (contents.length > maxUploadBytes) throw new HTTPException(413, { message: "Uploads are limited to 30 MB" });
+  return contents;
+}
+
+async function uploadBody(c: Context<AppEnv>): Promise<Uint8Array> {
+  const contents = await cappedBody(c);
+  if (contents.length === 0) throw new HTTPException(400, { message: "The file is empty" });
   return contents;
 }
 
 app.get("/api/clis", doc({ id: "listClis", tag: "Skills and CLIs", summary: "List the shared CLIs", returns: "clis: name, description and publishedBy" }), async (c) => c.json({ clis: await user(c.env).poolItems("clis") }));
 
-app.put("/api/clis/:name", doc({ id: "putCli", tag: "Skills and CLIs", summary: "Add or replace a shared CLI", description: "Send script for a text file that starts with a #! line, or base64 for a Linux binary. The raw bytes with a description query also work.", body: cliJsonBody, returns: "name" }), async (c) => {
+app.put("/api/clis/:name", requireApp, doc({ id: "putCli", tag: "Skills and CLIs", summary: "Add or replace a shared CLI", description: "Send script for a text file that starts with a #! line, or base64 for a Linux binary. The raw bytes with a description query also work.", body: cliJsonBody, returns: "name" }), async (c) => {
   const name = cliName.parse(c.req.param("name"));
   const upload = sendsJson(c) ? cliFromJson(cliJsonBody.parse(await c.req.json())) : { description: cliQuery.parse(c.req.query()).description, contents: await uploadBody(c) };
   if (upload.contents.length > maxUploadBytes) throw new HTTPException(413, { message: "Uploads are limited to 30 MB" });
@@ -623,7 +634,7 @@ app.put("/api/clis/:name", doc({ id: "putCli", tag: "Skills and CLIs", summary: 
 
 app.get("/api/skills", doc({ id: "listSkills", tag: "Skills and CLIs", summary: "List the shared skills", returns: "skills: name, description and publishedBy" }), async (c) => c.json({ skills: await user(c.env).poolItems("skills") }));
 
-app.post("/api/skills", doc({ id: "putSkill", tag: "Skills and CLIs", summary: "Add or replace a shared skill", description: "markdown is the whole SKILL.md, with name and description in its frontmatter. Sending a name that exists replaces that skill. The raw bytes of a SKILL.md or a .tar.gz folder also work.", body: skillTextBody, returns: "name" }), async (c) => {
+app.post("/api/skills", requireApp, doc({ id: "putSkill", tag: "Skills and CLIs", summary: "Add or replace a shared skill", description: "markdown is the whole SKILL.md, with name and description in its frontmatter. Sending a name that exists replaces that skill. The raw bytes of a SKILL.md or a .tar.gz folder also work.", body: skillTextBody, returns: "name" }), async (c) => {
   const contents = sendsJson(c) ? new TextEncoder().encode(skillTextBody.parse(await c.req.json()).markdown) : await uploadBody(c);
   const result = await user(c.env).addSkill(contents);
   return result.ok ? c.json({ name: result.name }, 201) : c.json({ error: result.error }, 400);
@@ -721,14 +732,14 @@ app.post("/api/computer/stop", doc({ id: "stopComputer", tag: "Computer", summar
 
 app.post("/api/computer/reset", doc({ id: "resetComputer", tag: "Computer", summary: "Destroy the shared computer and its snapshot", description: "wipe=true also deletes the backups.", returns: "running", query: resetQuery }), async (c) => c.json(await computer(c.env).reset(c.req.query("wipe") === "true")));
 
-app.post("/api/computer/cookies", doc({ id: "importCookies", tag: "Computer", summary: "Import cookies into Chrome on the computer", returns: "The import counts", body: cookiesBody }), async (c) => {
+app.post("/api/computer/cookies", requireApp, doc({ id: "importCookies", tag: "Computer", summary: "Import cookies into Chrome on the computer", returns: "The import counts", body: cookiesBody }), async (c) => {
   const body = cookiesBody.parse(await c.req.json());
   return c.json(await computer(c.env).importCookies(body.cookies));
 });
 
-app.put("/api/computer/files", doc({ id: "writeComputerFile", tag: "Computer", summary: "Write a file under /workspace on the computer", returns: "path and bytes", rawBody: "The file's bytes", query: fileQuery }), async (c) => {
+app.put("/api/computer/files", requireApp, doc({ id: "writeComputerFile", tag: "Computer", summary: "Write a file under /workspace on the computer", returns: "path and bytes", rawBody: "The file's bytes", query: fileQuery }), async (c) => {
   const query = fileQuery.parse(c.req.query());
-  const contents = new Uint8Array(await c.req.arrayBuffer());
+  const contents = await cappedBody(c);
   await computer(c.env).writeFile(query.path, contents, query.executable === "1");
   return c.json({ path: query.path, bytes: contents.length });
 });
@@ -736,7 +747,9 @@ app.put("/api/computer/files", doc({ id: "writeComputerFile", tag: "Computer", s
 app.all(`${vncPrefix}/*`, async (c) => {
   const url = new URL(c.req.url);
   url.pathname = url.pathname.slice(vncPrefix.length);
-  return computer(c.env).fetch(new Request(url, c.req.raw));
+  const headers = new Headers(c.req.raw.headers);
+  for (const name of ["cookie", "authorization", "origin"]) headers.delete(name);
+  return computer(c.env).fetch(new Request(url, new Request(c.req.raw, { headers })));
 });
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

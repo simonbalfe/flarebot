@@ -13,7 +13,12 @@ const modelEventTypes = new Set(["start", "text_start", "text_delta", "text_end"
 
 const turnEventSchema = z.union([
   z.object({ type: z.literal("failure"), message: z.string() }),
-  z.custom<AssistantMessageEvent>((value) => typeof value === "object" && value !== null && "type" in value && typeof value.type === "string" && modelEventTypes.has(value.type)),
+  z.custom<AssistantMessageEvent>((value) => {
+    if (typeof value !== "object" || value === null || !("type" in value) || typeof value.type !== "string" || !modelEventTypes.has(value.type)) return false;
+    if (value.type === "done") return "message" in value && typeof value.message === "object" && value.message !== null;
+    if (value.type === "error") return "error" in value && typeof value.error === "object" && value.error !== null;
+    return true;
+  }),
 ]);
 
 type TurnEvent = z.infer<typeof turnEventSchema>;
@@ -134,7 +139,9 @@ function parseTurnEvent(line: string): TurnEvent {
 }
 
 interface TurnRequest {
-  connection: ClaudeConnection;
+  session: ClaudeSession;
+  token: string | undefined;
+  sessionId: string | undefined;
   model: string;
   effort: Effort;
   messages: Message[];
@@ -143,21 +150,20 @@ interface TurnRequest {
 }
 
 async function openTurn(request: TurnRequest): Promise<ReadableStream<Uint8Array>> {
-  const session = request.connection.session();
-  const response = await session.send({
+  const response = await request.session.send({
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       model: request.model,
       effort: request.effort,
       messages: request.messages,
-      token: request.connection.token,
-      sessionId: session.id,
+      token: request.token,
+      sessionId: request.sessionId,
       oneShot: request.oneShot,
     }),
     signal: request.signal ?? null,
   });
-  if (!response.ok || !response.body) throw new Error(`The model container answered ${response.status}`);
+  if (!response.ok || !response.body) throw new Error(`The model container answered ${response.status}: ${(await response.text().catch(() => "")).slice(0, 300)}`);
   return response.body;
 }
 
@@ -208,10 +214,12 @@ function claudeStreams(connection: ClaudeConnection, effort: () => Effort): Prov
     const startedAt = Date.now();
     let final: AssistantMessage | null = null;
     let turnError: TurnError | null = null;
+    const session = connection.session();
+    const sessionId = session.id;
 
     void (async () => {
       try {
-        const body = await openTurn({ connection, model: model.id, effort: effort(), messages: context.messages, oneShot: false, signal: options?.signal });
+        const body = await openTurn({ session, token: connection.token, sessionId, model: model.id, effort: effort(), messages: context.messages, oneShot: false, signal: options?.signal });
         for await (const event of turnEvents(body)) {
           if (event.type === "failure") throw new ModelTurnError(event.message, undefined);
           stream.push(event);
@@ -235,7 +243,7 @@ function claudeStreams(connection: ClaudeConnection, effort: () => Effort): Prov
         connection.recordTurn({
           model: model.id,
           startedAt,
-          sessionId: options?.sessionId,
+          sessionId,
           input: context.messages,
           output: message?.content ?? [],
           usage: message ? usageOf(message) : null,
@@ -285,16 +293,19 @@ export async function claudeText(request: { connection: ClaudeConnection; model:
   const turn = { model: request.model, startedAt: timestamp, sessionId: undefined, input: messages };
   let text = "";
   let usage: TurnUsage | null = null;
+  let finished = false;
   try {
-    const body = await openTurn({ connection: request.connection, model: request.model, effort: request.effort, messages, oneShot: true, signal: request.signal });
+    const body = await openTurn({ session: request.connection.session(), token: request.connection.token, sessionId: undefined, model: request.model, effort: request.effort, messages, oneShot: true, signal: request.signal });
     for await (const event of turnEvents(body)) {
       if (event.type === "failure") throw new ModelTurnError(event.message, undefined);
       if (event.type === "done") {
+        finished = true;
         usage = usageOf(event.message);
         text = event.message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
       }
       if (event.type === "error") throw new ModelTurnError(event.error.errorMessage ?? "The model turn failed", undefined);
     }
+    if (!finished) throw new ModelTurnError("The model container closed the turn early", undefined);
   } catch (error) {
     console.error(JSON.stringify({ event: "model_turn_failed", model: request.model, error: errorMessageOf(error) }));
     request.connection.recordTurn({ ...turn, output: text, usage, stopReason: "error", error: turnErrorOf(error) });

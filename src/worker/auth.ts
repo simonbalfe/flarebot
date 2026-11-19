@@ -13,7 +13,17 @@ function isAllowed(env: Env, email: string): boolean {
   return allowed.includes(email.trim().toLowerCase());
 }
 
+const authByEnv = new WeakMap<Env, ReturnType<typeof buildAuth>>();
+
 export function createAuth(env: Env) {
+  const cached = authByEnv.get(env);
+  if (cached !== undefined) return cached;
+  const auth = buildAuth(env);
+  authByEnv.set(env, auth);
+  return auth;
+}
+
+function buildAuth(env: Env) {
   return betterAuth({
     baseURL: env.FLAREBOT_APP_URL,
     secret: env.BETTER_AUTH_SECRET,

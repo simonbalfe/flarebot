@@ -21,7 +21,7 @@ export function ComputerPanel({ status, onOpen, onStart, onStop }: { status: Com
     <div className="flex flex-col gap-3">
       <div className="relative aspect-[16/10] overflow-hidden rounded-[18px] bg-fb-sidebar">
         {running ? (
-          <button type="button" aria-label="Open computer" onClick={onOpen} className="absolute inset-0 cursor-pointer"><Screen title="Computer preview" viewOnly /></button>
+          <div role="button" tabIndex={0} aria-label="Open computer" onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }} className="absolute inset-0 cursor-pointer"><Screen title="Computer preview" viewOnly /></div>
         ) : (
           <div className="absolute inset-0 grid place-items-center"><Button size="sm" onClick={onStart}>Start</Button></div>
         )}
@@ -60,7 +60,7 @@ export function TakeOver({ name, onDone, onClose }: { name: string; onDone: () =
           </div>
         </DialogContent>
       ) : (
-        <DialogContent aria-describedby={undefined} className="w-[calc(100vw-2rem)] max-w-[960px] gap-2 p-2.5 sm:max-w-[960px]">
+        <DialogContent aria-describedby={undefined} className="w-[min(960px,calc((100dvh-6rem)*1.6),calc(100vw-2rem))] max-w-none gap-2 p-2.5 sm:max-w-none">
           {bar}
           <div className="relative aspect-[16/10] overflow-hidden rounded-[20px] bg-fb-sidebar">
             <Screen key={String(mine)} title="Computer" viewOnly={!mine} />

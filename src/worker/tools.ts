@@ -10,7 +10,7 @@ import { type CliSummary, cliNamePattern, ensurePool, itemDir, maxSkillNameChars
 import type { BrowserAction, BrowserResult } from "./computer";
 import { computerName, type Effort, userName } from "./env";
 import { macPrompt, macTools } from "./mac-tools";
-import { callTool, listTools, type McpServerConfig, type McpServerSummary } from "./mcp";
+import { callTool, isBuiltInServer, listTools, type McpServerConfig, type McpServerSummary } from "./mcp";
 import type { RepoResult } from "./repos";
 import { botMessage } from "./view";
 
@@ -295,8 +295,14 @@ export function botExtension(env: Env, store: BotStore, recordTool: RecordTool) 
           const stdout = redact(result.stdout, secrets);
           const stderr = redact(result.stderr, secrets);
           const lines = [`exit code: ${result.exitCode}`, stdout && `stdout:\n${stdout}`, stderr && `stderr:\n${stderr}`];
-          const back = await bringFromComputer(store.files(), env, profile, workspace);
-          if (!back.ok) lines.push(`Could not copy changes back from the computer: ${back.error}`);
+          const scan = secrets.length === 0 ? null : await computer().exec(["bash", "-c", `cd "${workspace.path}" || exit 0; for name in ${secrets.map((secret) => secret.name).join(" ")}; do value="\${!name}"; if [ -n "$value" ]; then grep -rlF --exclude-dir=node_modules --exclude-dir=.git -e "$value" . 2>/dev/null; fi; done`], commandTimeoutSeconds, Object.fromEntries(secrets.map((secret) => [secret.name, secret.value])));
+          const leaked = scan === null ? [] : [...new Set(scan.stdout.split("\n").filter(Boolean))];
+          if (leaked.length > 0) {
+            lines.push(`Did not copy changes back from the computer because these files contain a stored secret value: ${leaked.slice(0, 10).join(", ")}. Remove the secret from them and run again.`);
+          } else {
+            const back = await bringFromComputer(store.files(), env, profile, workspace);
+            if (!back.ok) lines.push(`Could not copy changes back from the computer: ${back.error}`);
+          }
           return text(lines.filter(Boolean).join("\n"));
         },
       }),
@@ -492,7 +498,7 @@ export function botExtension(env: Env, store: BotStore, recordTool: RecordTool) 
           const config = await store.mcpServer(server);
           if (config === null) return text(`Failed: no MCP server named ${server} is enabled for you.`);
           const tools = await listTools(config);
-          readOnlyTools.set(config.name, new Set(tools.filter((tool) => tool.readOnly).map((tool) => tool.name)));
+          if (isBuiltInServer(config.id)) readOnlyTools.set(config.name, new Set(tools.filter((tool) => tool.readOnly).map((tool) => tool.name)));
           if (tools.length === 0) return text(`${config.name} has no tools.`);
           return text(tools.map((tool) => `## ${tool.name}\n${tool.description}\ninput schema: ${JSON.stringify(tool.inputSchema)}`).join("\n\n"));
         },
@@ -505,10 +511,13 @@ export function botExtension(env: Env, store: BotStore, recordTool: RecordTool) 
         execute: async ({ server, tool, arguments: args }, api) => {
           const config = await store.mcpServer(server);
           if (config === null) return text(`Failed: no MCP server named ${server} is enabled for you.`);
-          let readOnly = readOnlyTools.get(config.name);
-          if (readOnly === undefined) {
-            readOnly = new Set((await listTools(config)).filter((candidate) => candidate.readOnly).map((candidate) => candidate.name));
-            readOnlyTools.set(config.name, readOnly);
+          let readOnly = new Set<string>();
+          if (isBuiltInServer(config.id)) {
+            const cached = readOnlyTools.get(config.name);
+            if (cached === undefined) {
+              readOnly = new Set((await listTools(config)).filter((candidate) => candidate.readOnly).map((candidate) => candidate.name));
+              readOnlyTools.set(config.name, readOnly);
+            } else readOnly = cached;
           }
           const summary = `${config.name}: ${tool}`;
           if (!readOnly.has(tool)) {

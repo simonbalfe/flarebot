@@ -926,7 +926,12 @@ export function Workspace() {
           pending={shownPending}
           onTakeOver={openComputer}
           cards={{
-            onDecide: (approvalId, decision) => currentId !== null && void guard(() => api.decideApproval(currentId, approvalId, decision)).then(() => loadView(currentId, threadId)),
+            onDecide: async (approvalId, decision) => {
+              if (currentId === null) return false;
+              const done = await guard(() => api.decideApproval(currentId, approvalId, decision).then(() => true));
+              await loadView(currentId, threadId);
+              return done === true;
+            },
             onSubmitSecret: async (requestId, value) => {
               if (currentId === null) return false;
               const saved = await guard(() => api.submitSecret(currentId, requestId, value).then(() => true));
@@ -934,7 +939,13 @@ export function Workspace() {
               return saved === true;
             },
             onDismissSecret: (requestId) => currentId !== null && void guard(() => api.dismissSecret(currentId, requestId)).then(() => loadView(currentId, threadId)),
-            onConnect: (serverId, requestId) => currentId !== null && void guard(() => api.connectServer(serverId, { botId: currentId, requestId })).then((result) => { if (result !== undefined) window.location.href = result.url; }),
+            onConnect: async (serverId, requestId) => {
+              if (currentId === null) return false;
+              const result = await guard(() => api.connectServer(serverId, { botId: currentId, requestId }));
+              if (result === undefined) return false;
+              window.location.href = result.url;
+              return true;
+            },
             onDismissConnection: (requestId) => currentId !== null && void guard(() => api.dismissConnection(currentId, requestId)).then(() => loadView(currentId, threadId)),
           }}
         />}

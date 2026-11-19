@@ -53,8 +53,9 @@ export const queryClient = new QueryClient({
 });
 
 export const keys = {
+  session: ["session"] as const,
   bots: ["bots"] as const,
-  view: (botId: string, threadId: string | null) => ["view", botId, threadId ?? "main"] as const,
+  view: (botId: string, threadId: string | null) => (threadId === null ? ["view", botId] : ["view", botId, threadId]) as readonly string[],
   group: (groupId: string) => ["group", groupId] as const,
   computer: ["computer"] as const,
   mac: ["mac"] as const,

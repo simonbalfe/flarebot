@@ -1,7 +1,9 @@
 import { z } from "zod";
 
+const pushHostPattern = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|([a-z0-9-]+\.)+push\.apple\.com|([a-z0-9-]+\.)+notify\.windows\.com)$/;
+
 export const pushSubscriptionSchema = z.object({
-  endpoint: z.url({ protocol: /^https$/ }),
+  endpoint: z.url({ protocol: /^https$/, hostname: pushHostPattern }),
   keys: z.object({
     p256dh: z.string().regex(/^[A-Za-z0-9_-]+=*$/).max(200),
     auth: z.string().regex(/^[A-Za-z0-9_-]+=*$/).max(100),
@@ -119,6 +121,7 @@ export async function sendPush(keys: VapidKeys, subject: string, subscription: P
       topic: message.tag.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32),
     },
     body,
+    signal: AbortSignal.timeout(10_000),
   });
   if (response.ok) return "sent";
   if (response.status === 404 || response.status === 410) return "gone";

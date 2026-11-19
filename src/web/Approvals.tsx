@@ -10,11 +10,13 @@ const iconButton = "grid size-9 cursor-pointer place-items-center rounded-full t
 
 export type Decision = "once" | "always" | "deny";
 
-export function ApprovalCard({ approval, onDecide }: { approval: ApprovalSummary; onDecide: (decision: Decision) => void }) {
+export function ApprovalCard({ approval, onDecide }: { approval: ApprovalSummary; onDecide: (decision: Decision) => Promise<boolean> }) {
   const [busy, setBusy] = useState(false);
   const decide = (decision: Decision) => {
     setBusy(true);
-    onDecide(decision);
+    void onDecide(decision).then((done) => {
+      if (!done) setBusy(false);
+    }, () => setBusy(false));
   };
   return (
     <Confirmation>

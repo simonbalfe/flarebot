@@ -191,11 +191,13 @@ export class Mac extends DurableObject<Env> {
     resolve(parsed.data.result);
   }
 
-  override webSocketClose(): void {
+  override webSocketClose(socket: WebSocket): void {
+    if (this.ctx.getWebSockets().some((other) => other !== socket)) return;
     this.#failPending("The Mac disconnected");
   }
 
-  override webSocketError(): void {
+  override webSocketError(socket: WebSocket): void {
+    if (this.ctx.getWebSockets().some((other) => other !== socket)) return;
     this.#failPending("The Mac connection failed");
   }
 

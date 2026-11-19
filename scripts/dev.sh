@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export CLAUDE_LOCAL_URL="${CLAUDE_LOCAL_URL-http://127.0.0.1:8788}"
+export CLAUDE_LOCAL_URL="${CLAUDE_LOCAL_URL-http://127.0.0.1:${CLAUDE_LOCAL_PORT:-8788}}"
 if [ -n "$CLAUDE_LOCAL_URL" ]; then
   if ! curl -fsS "$CLAUDE_LOCAL_URL/health" >/dev/null 2>&1; then
     echo "Local Claude is not running at $CLAUDE_LOCAL_URL. Run: bun run claude:local" >&2

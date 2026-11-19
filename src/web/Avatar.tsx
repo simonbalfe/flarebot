@@ -13,7 +13,7 @@ export const palette = [
 ];
 
 export function botColors(index: number): { main: string; accent: string } {
-  return palette[index % palette.length] ?? { main: "#ff5e1f", accent: "#ff9911" };
+  return palette[((index % palette.length) + palette.length) % palette.length] ?? { main: "#ff5e1f", accent: "#ff9911" };
 }
 
 export function colorOf(index: number): string {

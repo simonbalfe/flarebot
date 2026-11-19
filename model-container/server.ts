@@ -3,7 +3,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessageEvent, Message, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import extension, { type HostContext, type HostEvent, type HostHandler, type HostProvider } from "pi-claude-bridge/src/index.ts";
+import extension, { __test, type HostContext, type HostEvent, type HostHandler, type HostProvider } from "pi-claude-bridge/src/index.ts";
 import { toBridgeContext } from "pi-claude-bridge/src/transcript.ts";
 import { z } from "zod";
 
@@ -11,6 +11,7 @@ const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
 const turnPath = "/claude/turn";
 const maxConcurrentTurns = 5;
+const keepaliveMs = 30_000;
 const sessionsRoot = process.env.SESSIONS_DIR ?? join(homedir(), "sessions");
 
 const turnRequestSchema = z.object({
@@ -30,6 +31,10 @@ let provider: HostProvider | undefined;
 let runningTurns = 0;
 const waitingTurns: (() => void)[] = [];
 const startedSessions = new Set<string>();
+
+process.on("unhandledRejection", (reason) => {
+  console.error("unhandled rejection", reason);
+});
 
 extension({
   on: (name, handler) => {
@@ -106,12 +111,65 @@ async function runTurn(request: TurnRequest, signal: AbortSignal, send: (event: 
     options.sessionId = request.sessionId;
   }
 
-  for await (const event of provider.streamSimple(model, context, options)) send(event);
+  await streamWithRecovery(provider, model, context, options, request.oneShot ? undefined : request.sessionId, send);
+}
+
+const sessionMismatch = /initialized unexpected session/;
+
+async function streamWithRecovery(
+  active: HostProvider,
+  model: Parameters<HostProvider["streamSimple"]>[0],
+  context: Parameters<HostProvider["streamSimple"]>[1],
+  options: StreamOptions,
+  sessionId: string | undefined,
+  send: (event: AssistantMessageEvent) => void,
+): Promise<void> {
+  const forgetSession = () => {
+    if (!sessionId) return;
+    __test.resetSharedSession(sessionId);
+    startedSessions.delete(sessionId);
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (options.signal?.aborted) return;
+    const held: AssistantMessageEvent[] = [];
+    let forwarding = false;
+    let sawTool = false;
+    let retry = false;
+    for await (const event of active.streamSimple(model, context, options)) {
+      if (event.type.startsWith("toolcall")) sawTool = true;
+      if (event.type === "error" && sessionMismatch.test(event.error.errorMessage ?? "")) {
+        forgetSession();
+        if (forwarding || sawTool) {
+          send({ type: "done", reason: "stop", message: { ...event.error, stopReason: "stop", errorMessage: undefined } });
+          return;
+        }
+        retry = true;
+        break;
+      }
+      if (!forwarding && event.type === "start") {
+        held.push(event);
+        continue;
+      }
+      if (!forwarding) {
+        forwarding = true;
+        for (const pending of held) send(pending);
+      }
+      send(event);
+    }
+    if (!retry) {
+      if (!forwarding) for (const pending of held) send(pending);
+      return;
+    }
+  }
+  throw new Error("Claude Code session mismatch persisted after a fresh start");
 }
 
 function startStream(response: ServerResponse): (event: AssistantMessageEvent) => void {
   response.writeHead(200, { "content-type": "application/x-ndjson" });
-  return (event) => response.write(`${JSON.stringify(event)}\n`);
+  return (event) => {
+    if (response.writableEnded || response.destroyed) return;
+    response.write(`${JSON.stringify(event)}\n`);
+  };
 }
 
 function failureEvent(error: unknown): string {
@@ -124,19 +182,31 @@ createServer(async (request, response) => {
 
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk);
-  const parsed = turnRequestSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return response.writeHead(400).end("Invalid JSON");
+  }
+  const parsed = turnRequestSchema.safeParse(body);
   if (!parsed.success) return response.writeHead(400).end(parsed.error.message);
 
   const cancelled = new AbortController();
   response.on("close", () => cancelled.abort());
   const send = startStream(response);
-  await acquireTurnSlot();
+  const keepalive = setInterval(() => {
+    if (!response.writableEnded && !response.destroyed) response.write("\n");
+  }, keepaliveMs);
+  let slotHeld = false;
   try {
+    await acquireTurnSlot();
+    slotHeld = true;
     if (!cancelled.signal.aborted) await runTurn(parsed.data, cancelled.signal, send);
   } catch (error) {
-    response.write(`${failureEvent(error)}\n`);
+    if (!response.writableEnded && !response.destroyed) response.write(`${failureEvent(error)}\n`);
   } finally {
-    releaseTurnSlot();
+    clearInterval(keepalive);
+    if (slotHeld) releaseTurnSlot();
   }
   response.end();
 }).listen(port, host);

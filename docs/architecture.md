@@ -36,6 +36,7 @@ Bubbles cross only through messages: `message_bot`, the replies it triggers, and
 
 `src/worker/claude.ts` is the Pi provider. Each model turn goes to the Bot's own `ModelContainer`, where `model-container/server.ts` hosts the `pi-claude-bridge` extension and streams Pi's `AssistantMessageEvent`s back as NDJSON.
 
+- While a turn runs, `server.ts` writes a blank keepalive line every 30 seconds so the Worker's idle timeout only fires on a dead stream. `sleepAfter` on `ModelContainer` (30 minutes) stays above the longest turn.
 - `pi-claude-bridge` is installed from npm at an exact version. `server.ts` gives it a minimal Pi extension host: it captures the provider the extension registers and fires the `session_start` and `before_agent_start` events the extension expects.
 - Pi still runs every tool inside the Bot. The bridge serves the tools to Claude Code through its own MCP server and parks the query until the next request delivers the tool result, so one Claude Code query spans the whole tool loop.
 - A Bot's container keeps one Claude Code session per Bot, under `/home/node/sessions/<Bot id>`, and the bridge resumes it so the prompt cache carries across turns. After a sleep or deploy the bridge rebuilds the session from the transcript Pi sends.
@@ -486,7 +487,7 @@ If the gateway revokes the grant or the refresh token expires, codemode calls fa
 
 ## Approvals and the action log
 
-1. `mcp_call` asks first for any tool not marked `readOnlyHint`. `ask_approval(action, detail)` is for actions in the tab or a command: sending, posting, buying, booking, publishing or deleting.
+1. `mcp_call` asks first for every tool, except that tools the built-in codemode server marks `readOnlyHint` run without asking. A `readOnlyHint` from any other server is ignored. `ask_approval(action, detail)` is for actions in the tab or a command: sending, posting, buying, booking, publishing or deleting.
 2. A request is stored under `approvals` in the `Bot` storage, the Bot's turn ends, and a push says **Needs approval**. The chat shows a card with **Allow once**, **Always allow** (MCP tools only) and **Deny**.
 3. `POST /api/bots/:id/approvals/:approvalId` is app only, so neither a Bot nor the API key can approve. The decision arrives in the chat that asked as `[Approval: allowed once]`, `[Approval: always allowed]` or `[Approval: denied]`.
 4. **Allow once** stores a one-time grant keyed by the server, the tool and a SHA-256 of the arguments. The Bot repeats the same call, which uses the grant. **Always allow** stores `server: tool` under `alwaysAllow`, listed in Details with a **×**.
@@ -498,9 +499,9 @@ Requests from a group or a closed thread go to the Bot's main chat. The Mac tool
 ## Vault and Secure Form
 
 1. `request_secret(name, purpose, site)` returns at once when the Bot has the secret. Otherwise the chat shows a **Secure Form** card with a masked field.
-2. `POST /api/bots/:id/secret-requests/:requestId` (app only) seals the value with AES-GCM in the `User` storage under `vault`, with the name as associated data. The key is derived from `BETTER_AUTH_SECRET` with HKDF, so rotating that secret means entering the values again.
+2. `POST /api/bots/:id/secret-requests/:requestId` (app only) seals the value with AES-GCM in the `User` storage under `vault`, with the name as associated data. The key is derived from `BETTER_AUTH_SECRET` with HKDF, so rotating `BETTER_AUTH_SECRET` makes every stored secret undecryptable: each one fails to unseal and must be entered again through a new Secure Form.
 3. Each secret lists the Bots that may use it. A Bot asking for another Bot's secret gets an approval card first. Details → **Secrets** ticks Bots on and off and deletes secrets.
-4. `type_secret(name)` types the value into the focused field in the Bot's tab, sent to the browser script on stdin. `run_linux` with `secrets` sets them as environment variables of the same name, and replaces each value in the output with `[secret NAME]`.
+4. `type_secret(name)` types the value into the focused field in the Bot's tab, sent to the browser script on stdin. `run_linux` with `secrets` sets them as environment variables of the same name, and replaces each value in the output with `[secret NAME]`. Before copying files back from the computer, `run_linux` scans the workspace (not `node_modules` or `.git`) for the values it was given. On a match it skips the copy-back and reports the file names. Values under 4 characters are not redacted in output.
 5. The model, transcripts, traces and the API never see a value: tools return names only, and `GET /api/vault` lists names and Bot IDs.
 
 ## Routines
@@ -509,7 +510,7 @@ A routine is a scheduled prompt that runs in the Bot's main chat.
 
 1. The Bot creates one from chat with `create_routine`: a title, the full prompt, the schedule in plain words, an IANA timezone, and a 5-field cron or a single ISO time. Runs must be at least 15 minutes apart. `list_routines`, `update_routine` and `delete_routine` change them.
 2. Routines live under `routines` in the `Bot` storage, at most 30. `src/worker/routines.ts` works out the next run in the routine's timezone. A time skipped by a clock change is skipped, like cron.
-3. The Bot's alarm includes the next due routine. When it fires, the Bot posts `[Routine: title]` plus the prompt into its main chat as a follow-up. The chat shows it as a line with the title.
+3. The Bot's alarm includes the next due routine. When it fires, the Bot posts `[Routine: title]` plus the prompt, prefixed with an invisible U+2063 mark, into its main chat as a follow-up. The chat shows it as a line with the title. The same mark prefixes `[Approval: ...]`, `[Message from Bot: ...]`, `[Reply from Bot: ...]` and the secret and connection notices, and only marked text renders as a system or peer row, so user text that starts with those words stays a user message. Daily skips in the cron search use local calendar days, so a DST day cannot skip a run.
 4. Each run is recorded as running, then succeeded, failed or skipped, keeping the last 20. A run is skipped when the previous one is still running. A finished run sends the normal push.
 5. Details → **Routines** shows each one with **Run now**, pause, delete and the run history. **Webhook** copies a private link: `POST /api/hooks/routines/<bot>/<routine>/<token>` starts a run with the request body, up to 64 KB, added as data. It sits outside sign-in, compares the token in constant time, and allows one run a minute.
 
@@ -532,7 +533,7 @@ A routine is a scheduled prompt that runs in the Bot's main chat.
 | `needsYou` | You |
 | Not `typing` | Home, on the open floor |
 | `typing`, with no tool running or text streaming | Model |
-| `bash`, `run_linux`, `publish_cli`, `screenshot`, `click`, `type_text`, `press_key`, `scroll`, `open_url` | Computer |
+| `bash`, `run_linux`, `publish_cli`, `screenshot`, `click`, `type_text`, `type_secret`, `press_key`, `scroll`, `open_url` | Computer |
 | `mac_*` | Mac |
 | `pull_repo`, `push_repo` | Artifacts |
 | `list_skills`, `load_skill`, `save_skill`, `publish_skill` | Toolbox |

@@ -108,10 +108,10 @@ async function botsWithBin(container: Container): Promise<string[]> {
   return new TextDecoder().decode(result.stdout).split("\n").filter((id) => botIdPattern.test(id));
 }
 
-async function storedBinBackups(bucket: R2Bucket): Promise<Backup[]> {
+async function storedBinBackups(bucket: R2Bucket, knownBotIds?: ReadonlySet<string>): Promise<Backup[]> {
   return (await listKeys(bucket, "bots/")).flatMap((key) => {
     const botId = binKeyPattern.exec(key)?.[1];
-    return botId === undefined ? [] : [binBackup(botId)];
+    return botId === undefined || (knownBotIds !== undefined && !knownBotIds.has(botId)) ? [] : [binBackup(botId)];
   });
 }
 
@@ -132,10 +132,10 @@ export async function backupComputer(container: Container, bucket: R2Bucket, inc
   }
 }
 
-export async function restoreComputer(container: Container, bucket: R2Bucket): Promise<string[]> {
+export async function restoreComputer(container: Container, bucket: R2Bucket, knownBotIds?: ReadonlySet<string>): Promise<string[]> {
   let backups: Backup[];
   try {
-    backups = [chromeBackup, ...(await storedBinBackups(bucket))];
+    backups = [chromeBackup, ...(await storedBinBackups(bucket, knownBotIds))];
   } catch (error) {
     logFailure("restore_failed", "bots/", error);
     backups = [chromeBackup];
@@ -155,4 +155,9 @@ export async function restoreComputer(container: Container, bucket: R2Bucket): P
 export async function deleteBackups(bucket: R2Bucket): Promise<void> {
   const keys = await listKeys(bucket, "");
   for (let start = 0; start < keys.length; start += listLimit) await bucket.delete(keys.slice(start, start + listLimit));
+}
+
+export async function deleteBotBackup(env: Env, botId: string): Promise<void> {
+  if (!botIdPattern.test(botId)) throw new Error(`Invalid Bot id: ${botId}`);
+  await env.FILES.delete(binBackup(botId).key);
 }

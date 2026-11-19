@@ -127,8 +127,8 @@ function RowView({ row, live, bots }: { row: Row; live: boolean; bots: BotSummar
   }
 }
 
-export function Thinking({ index }: { index: number }) {
-  const style = { background: colorOf(index) };
+export function Thinking({ index }: { index: number | null }) {
+  const style = { background: index === null ? "var(--color-fb-time)" : colorOf(index) };
   return (
     <div className="flex items-center gap-1 px-3 py-2 text-xs text-fb-time">
       <i className="fb-dot" style={style} />
@@ -140,23 +140,24 @@ export function Thinking({ index }: { index: number }) {
 }
 
 export interface CardActions {
-  onDecide: (approvalId: string, decision: Decision) => void;
+  onDecide: (approvalId: string, decision: Decision) => Promise<boolean>;
   onSubmitSecret: (requestId: string, value: string) => Promise<boolean>;
   onDismissSecret: (requestId: string) => void;
-  onConnect: (serverId: string, requestId: string) => void;
+  onConnect: (serverId: string, requestId: string) => Promise<boolean>;
   onDismissConnection: (requestId: string) => void;
 }
 
 export function Transcript({ view, bots, pending, onTakeOver, cards }: { view: BotView; bots: BotSummary[]; pending: { key: string; text: string }[]; onTakeOver: () => void; cards: CardActions }) {
   const rows = groupTools(view.items);
-  const botIndex = Math.max(bots.findIndex((bot) => bot.id === view.profile.id), 0);
+  const foundIndex = bots.findIndex((bot) => bot.id === view.profile.id);
+  const botIndex = foundIndex === -1 ? null : foundIndex;
 
   let previousAt = 0;
-  const empty = rows.length === 0 && pending.length === 0 && !view.busy;
+  const empty = rows.length === 0 && pending.length === 0 && !view.busy && view.takeover === null && view.approvals.length === 0 && view.secretRequests.length === 0 && view.connectionRequests.length === 0 && view.error === null;
   return (
     <Conversation>
       <ConversationContent>
-        {empty ? <ConversationEmptyState><Avatar index={botIndex} size={64} /></ConversationEmptyState> : null}
+        {empty ? <ConversationEmptyState>{botIndex === null ? null : <Avatar index={botIndex} size={64} />}</ConversationEmptyState> : null}
         {rows.map((row, index) => {
           const showTime = row.at - previousAt > timeGapMs;
           previousAt = row.at;

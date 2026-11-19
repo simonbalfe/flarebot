@@ -1,5 +1,4 @@
-import { computerName } from "./env";
-import { commitAll, ensureClone, pushClone, type RepoResult } from "./repos";
+import { commitAll, computer, ensureClone, pushClone, type RepoResult } from "./repos";
 
 export interface CliSummary {
   name: string;
@@ -107,17 +106,6 @@ fi
 echo "$out"
 `;
 
-const scanSkillsScript = `
-import glob, json, os, re, sys
-skills = []
-for path in sorted(glob.glob(os.path.join(sys.argv[1], "*", "SKILL.md"))):
-    text = open(path, encoding="utf-8").read()
-    match = re.search(r"^description:\\s*(?:>-?|\\|-?)?\\s*((?:.*\\n?)(?:[ \\t]+.*\\n?)*)", text, re.M)
-    description = " ".join(match.group(1).split()).strip('"') if match else ""
-    skills.append({"name": os.path.basename(os.path.dirname(path)), "description": description[:300]})
-print(json.dumps(skills))
-`;
-
 export interface OwnSkill {
   name: string;
   description: string;
@@ -125,14 +113,6 @@ export interface OwnSkill {
 
 export function ownSkillsDir(botId: string): string {
   return `/workspace/bots/${botId}/skills`;
-}
-
-export async function scanSkills(env: Env, dir: string): Promise<OwnSkill[]> {
-  const result = await computer(env).exec(["python3", "-c", scanSkillsScript, dir], copyTimeoutSeconds);
-  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `exit code ${result.exitCode}`);
-  const parsed: unknown = JSON.parse(result.stdout);
-  if (!Array.isArray(parsed)) throw new Error("Could not list skills");
-  return parsed.flatMap((item: unknown) => (typeof item === "object" && item !== null && "name" in item && "description" in item ? [{ name: String(item.name), description: String(item.description) }] : []));
 }
 
 export function itemDir(kind: PoolKind, name: string): string {
@@ -143,27 +123,35 @@ export function ensurePool(env: Env): Promise<RepoResult> {
   return ensureClone(env, poolAuthor, poolRepo, poolPath, null, "flarebot shared CLIs and skills");
 }
 
-function computer(env: Env) {
-  return env.COMPUTER.getByName(computerName);
+let poolQueue: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(work: () => Promise<T>): Promise<T> {
+  const run = poolQueue.then(work);
+  poolQueue = run.catch(() => undefined);
+  return run;
 }
 
 function failure(result: { stdout: string; stderr: string }, fallback: string): RepoResult {
   return { ok: false, error: [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || fallback };
 }
 
-export async function addCli(env: Env, name: string, contents: Uint8Array): Promise<RepoResult> {
-  const ready = await ensurePool(env);
-  if (!ready.ok) return ready;
-  await computer(env).writeFile(`${itemDir("clis", name)}/${name}`, contents, true);
-  return savePool(env, `flarebot: add CLI ${name}`);
+export function addCli(env: Env, name: string, contents: Uint8Array): Promise<RepoResult> {
+  return serialized(async () => {
+    const ready = await ensurePool(env);
+    if (!ready.ok) return ready;
+    await computer(env).writeFile(`${itemDir("clis", name)}/${name}`, contents, true);
+    return savePool(env, `flarebot: add CLI ${name}`);
+  });
 }
 
-export async function publishCli(env: Env, name: string, source: string, author: string): Promise<RepoResult> {
-  const ready = await ensurePool(env);
-  if (!ready.ok) return ready;
-  const copied = await computer(env).exec(["bash", "-c", publishCliScript, "publish", source, itemDir("clis", name), name], copyTimeoutSeconds);
-  if (copied.exitCode !== 0) return failure(copied, "Copy failed");
-  return savePool(env, `${author}: publish CLI ${name}`);
+export function publishCli(env: Env, name: string, source: string, author: string): Promise<RepoResult> {
+  return serialized(async () => {
+    const ready = await ensurePool(env);
+    if (!ready.ok) return ready;
+    const copied = await computer(env).exec(["bash", "-c", publishCliScript, "publish", source, itemDir("clis", name), name], copyTimeoutSeconds);
+    if (copied.exitCode !== 0) return failure(copied, "Copy failed");
+    return savePool(env, `${author}: publish CLI ${name}`);
+  });
 }
 
 export async function inspectSkill(env: Env, source: string): Promise<SkillInspection> {
@@ -175,12 +163,14 @@ export async function inspectSkill(env: Env, source: string): Promise<SkillInspe
   return { ok: false, error: "error" in parsed ? String(parsed.error) : "Invalid SKILL.md" };
 }
 
-export async function publishSkill(env: Env, name: string, source: string, author: string): Promise<RepoResult> {
-  const ready = await ensurePool(env);
-  if (!ready.ok) return ready;
-  const copied = await computer(env).exec(["bash", "-c", copySkillScript, "publish", source, itemDir("skills", name)], copyTimeoutSeconds);
-  if (copied.exitCode !== 0) return failure(copied, "Copy failed");
-  return savePool(env, `${author}: publish skill ${name}`);
+export function publishSkill(env: Env, name: string, source: string, author: string): Promise<RepoResult> {
+  return serialized(async () => {
+    const ready = await ensurePool(env);
+    if (!ready.ok) return ready;
+    const copied = await computer(env).exec(["bash", "-c", copySkillScript, "publish", source, itemDir("skills", name)], copyTimeoutSeconds);
+    if (copied.exitCode !== 0) return failure(copied, "Copy failed");
+    return savePool(env, `${author}: publish skill ${name}`);
+  });
 }
 
 export async function unpackUpload(env: Env, contents: Uint8Array): Promise<{ source: string; cleanup: () => Promise<void> }> {
@@ -208,11 +198,13 @@ export async function readSkill(env: Env, name: string): Promise<{ ok: true; mar
   return result.exitCode === 0 ? { ok: true, markdown: result.stdout } : { ok: false, error: result.stderr.trim() || "Could not read the skill" };
 }
 
-export async function removeItem(env: Env, kind: PoolKind, name: string): Promise<RepoResult> {
-  const ready = await ensurePool(env);
-  if (!ready.ok) return ready;
-  await computer(env).exec(["rm", "-rf", itemDir(kind, name)], copyTimeoutSeconds);
-  return savePool(env, `flarebot: remove ${kind === "clis" ? "CLI" : "skill"} ${name}`);
+export function removeItem(env: Env, kind: PoolKind, name: string): Promise<RepoResult> {
+  return serialized(async () => {
+    const ready = await ensurePool(env);
+    if (!ready.ok) return ready;
+    await computer(env).exec(["rm", "-rf", itemDir(kind, name)], copyTimeoutSeconds);
+    return savePool(env, `flarebot: remove ${kind === "clis" ? "CLI" : "skill"} ${name}`);
+  });
 }
 
 async function savePool(env: Env, message: string): Promise<RepoResult> {

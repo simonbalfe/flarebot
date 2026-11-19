@@ -52,15 +52,15 @@ async function nextToken(): Promise<string> {
 async function registerDevice(platform: NativePlatform): Promise<void> {
   const token = await nextToken();
   const previous = storedToken();
-  if (previous !== null && previous !== token) await api.removePushDevice(previous);
   await api.addPushDevice({ platform, token });
   storeToken(token);
+  if (previous !== null && previous !== token) await api.removePushDevice(previous).catch(() => undefined);
 }
 
 export async function restorePush(): Promise<boolean> {
   const platform = nativePlatform();
   if (platform === null) return false;
-  if (storedToken() === null || (await PushNotifications.checkPermissions()).receive !== "granted") return false;
+  if ((await PushNotifications.checkPermissions()).receive !== "granted") return false;
   await registerDevice(platform);
   return true;
 }

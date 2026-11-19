@@ -36,6 +36,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 async function upload(url: string, method: "PUT" | "POST", file: Blob): Promise<{ name: string }> {
   const response = await fetch(url, { method, body: file });
+  if (response.status === 401) {
+    window.location.reload();
+    return new Promise<{ name: string }>(() => undefined);
+  }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" ? body.error : `HTTP ${response.status}`);
   return { name: typeof body === "object" && body !== null && "name" in body ? String(body.name) : "" };
@@ -70,7 +74,7 @@ export const api = {
   addSkill: (file: Blob) => upload("/api/skills", "POST", file),
   ownSkills: (id: string) => call<{ skills: OwnSkill[] }>(`${botPath(id)}/own-skills`),
   publishOwnSkill: (id: string, name: string) => call<{ name: string }>(`${botPath(id)}/own-skills/${encodeURIComponent(name)}/publish`, { method: "POST" }),
-  removePoolItem:(kind: PoolKind, name: string) => call<void>(`/${kind}/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  removePoolItem: (kind: PoolKind, name: string) => call<void>(`/${kind}/${encodeURIComponent(name)}`, { method: "DELETE" }),
   setBotPool: (id: string, kind: PoolKind, names: string[]) => call<{ items: CliSummary[] }>(`${botPath(id)}/${kind}`, { method: "PUT", body: JSON.stringify({ names }) }),
   setBotMcp: (id: string, serverIds: string[]) => call<{ servers: McpServerSummary[] }>(`${botPath(id)}/mcp`, { method: "PUT", body: JSON.stringify({ serverIds }) }),
   runRoutine: (id: string, routineId: string) => call<{ routine: RoutineSummary }>(`${botPath(id)}/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
@@ -87,10 +91,8 @@ export const api = {
   apps: () => call<{ apps: AppEntry[] }>("/apps"),
   addApp: (appId: string, token: string) => call<{ server: McpServerSummary }>(`/apps/${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ token }) }),
   connectServer: (serverId: string, request?: { botId: string; requestId: string }) => call<{ url: string }>(`/mcp/${encodeURIComponent(serverId)}/connect`, { method: "POST", body: JSON.stringify(request ?? {}) }),
-  disconnectServer: (serverId: string) => call<void>(`/mcp/${encodeURIComponent(serverId)}/connection`, { method: "DELETE" }),
   dismissConnection: (id: string, requestId: string) => call<void>(`${botPath(id)}/connection-requests/${encodeURIComponent(requestId)}`, { method: "DELETE" }),
   startThread: (id: string, project: string | null) => call<ThreadSummary>(`${botPath(id)}/threads`, { method: "POST", body: JSON.stringify({ project }) }),
-  projects: () => call<{ projects: string[] }>("/projects"),
   updateBot: (id: string, input: { name: string; role: string }) => call<void>(botPath(id), { method: "PATCH", body: JSON.stringify(input) }),
   deleteBot: (id: string) => call<void>(botPath(id), { method: "DELETE" }),
   renameGroup: (id: string, name: string) => call<void>(`/groups/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
@@ -105,9 +107,6 @@ export const api = {
   approveMacLink: (userCode: string) => call<void>("/mac/link/approve", { method: "POST", body: JSON.stringify({ userCode }) }),
   unpairMac: () => call<void>("/mac", { method: "DELETE" }),
   setBotMac: (id: string, enabled: boolean) => call<void>(`${botPath(id)}/mac`, { method: "PUT", body: JSON.stringify({ enabled }) }),
-  pushKey: () => call<{ publicKey: string }>("/push/key"),
-  addPushSubscription: (subscription: PushSubscriptionJSON) => call<void>("/push/subscriptions", { method: "POST", body: JSON.stringify(subscription) }),
-  removePushSubscription: (endpoint: string) => call<void>("/push/subscriptions", { method: "DELETE", body: JSON.stringify({ endpoint }) }),
   addPushDevice: (device: { platform: "ios" | "android"; token: string }) => call<void>("/push/devices", { method: "POST", body: JSON.stringify(device) }),
   removePushDevice: (token: string) => call<void>("/push/devices", { method: "DELETE", body: JSON.stringify({ token }) }),
   computer: () => call<ComputerStatus>("/computer"),

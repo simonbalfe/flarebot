@@ -6,9 +6,8 @@ import htmlToMarkdownModules from "@cloudflare/computer/shell/html-to-markdown";
 import jqModules from "@cloudflare/computer/shell/jq";
 import yqModules from "@cloudflare/computer/shell/yq";
 import type { Workspace } from "./bot";
-import { computerName } from "./env";
 import type { OwnSkill } from "./pool";
-import { cloneState, commitAll, ensureClone, ensureRepo, errorMessage, mirrorClone, pushClone, type RepoBot, type RepoResult } from "./repos";
+import { cloneState, commitAll, ensureClone, ensureRepo, computer, errorMessage, mirrorClone, pushClone, type RepoBot, type RepoResult, tokenTtlSeconds } from "./repos";
 
 export type Files = FileWorkspace;
 
@@ -25,7 +24,6 @@ export interface LocalState {
 }
 
 export const shellBackendId = "shell";
-const tokenTtlSeconds = 600;
 const tokenRenewMs = 60_000;
 const maxSkillDescriptionChars = 300;
 const ownExcludes = "bin/\n/projects/\n";
@@ -154,7 +152,7 @@ async function trackOrigin(files: Files, dir: string, branch: string): Promise<v
 
 async function saveComputerCopy(env: Env, workspace: Workspace, message: string): Promise<void> {
   try {
-    if (!(await env.COMPUTER.getByName(computerName).status()).running) return;
+    if (!(await computer(env).status()).running) return;
     const state = await cloneState(env, workspace.path);
     if (!state.exists) return;
     if (state.dirty) {
@@ -262,10 +260,12 @@ export async function sendToComputer(files: Files, env: Env, bot: RepoBot, works
   if (!saved.ok) return saved;
   const cloned = await ensureClone(env, bot, workspace.repo, workspace.path, workspace.branch);
   if (!cloned.ok) return cloned;
+  const kept = await saveComputerWork(env, bot, workspace);
+  if (!kept.ok) return kept;
   return mirrorClone(env, workspace.repo, workspace.path);
 }
 
-export async function bringFromComputer(files: Files, env: Env, bot: RepoBot, workspace: Workspace): Promise<RepoResult> {
+async function saveComputerWork(env: Env, bot: RepoBot, workspace: Workspace): Promise<RepoResult> {
   try {
     const state = await cloneState(env, workspace.path);
     if (state.exists && state.dirty) {
@@ -276,14 +276,21 @@ export async function bringFromComputer(files: Files, env: Env, bot: RepoBot, wo
       const pushed = await pushClone(env, workspace.repo, workspace.path);
       if (!pushed.ok) return pushed;
     }
+    return { ok: true, message: "Saved." };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
+}
+
+export async function bringFromComputer(files: Files, env: Env, bot: RepoBot, workspace: Workspace): Promise<RepoResult> {
+  const saved = await saveComputerWork(env, bot, workspace);
+  if (!saved.ok) return saved;
   return localPull(files, workspace.path, botAuthor(bot));
 }
 
 function skillDescription(text: string): string {
-  const match = /^description:\s*(?:>-?|\|-?)?\s*((?:.*\n?)(?:[ \t]+.*\n?)*)/m.exec(text);
+  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? "";
+  const match = /^description:[ \t]*(?:[>|][-+]?)?[ \t]*(.*(?:\r?\n[ \t]+.*)*)/m.exec(frontmatter);
   const raw = match?.[1] ?? "";
   return raw.split(/\s+/).filter(Boolean).join(" ").replace(/^"|"$/g, "").slice(0, maxSkillDescriptionChars);
 }

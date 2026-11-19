@@ -26,3 +26,5 @@ export interface HostApi {
 
 declare const extension: (host: HostApi) => void;
 export default extension;
+
+export declare const __test: { resetSharedSession(piSessionId?: string): void };

@@ -16,12 +16,23 @@ export function ConnectMac() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
 
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
+    let cancelled = false;
+    setPhase({ kind: "loading" });
     api
       .mac()
-      .then((status) => setPhase(phaseFor(status, userCode)))
-      .catch((error: unknown) => setPhase({ kind: "failed", message: error instanceof Error ? error.message : String(error) }));
-  }, [userCode]);
+      .then((status) => {
+        if (!cancelled) setPhase(phaseFor(status, userCode));
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setPhase({ kind: "failed", message: error instanceof Error ? error.message : String(error) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userCode, attempt]);
 
   const connect = async (name: string) => {
     setPhase({ kind: "connecting" });
@@ -36,7 +47,7 @@ export function ConnectMac() {
   const title = phase.kind === "connected" ? `${phase.name} is connected` : phase.kind === "ready" ? `Connect ${phase.name}` : phase.kind === "expired" ? "This link has expired" : "Connect a Mac";
 
   return (
-    <main className="grid h-svh place-items-center bg-fb-pane px-4 text-fb-text">
+    <main className="fb-screen grid place-items-center bg-fb-pane px-4 text-fb-text">
       <div className="flex w-full max-w-[320px] flex-col items-center gap-6 text-center">
         <div className="flex flex-col items-center gap-3">
           <Avatar index={0} size={56} />
@@ -47,6 +58,7 @@ export function ConnectMac() {
         {phase.kind === "ready" ? (
           <Button type="button" className="w-full" onClick={() => void connect(phase.name)}>Connect</Button>
         ) : null}
+        {phase.kind === "failed" ? <Button type="button" className="w-full" onClick={() => setAttempt(attempt + 1)}>Retry</Button> : null}
         {phase.kind === "connecting" ? <Button type="button" className="w-full" disabled>Connecting…</Button> : null}
         {phase.kind === "connected" || phase.kind === "expired" ? (
           <Button type="button" variant="secondary" className="w-full" onClick={() => void navigate({ to: "/" })}>Open flarebot</Button>

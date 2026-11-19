@@ -1,6 +1,7 @@
 import { authorizeMcp, type McpOAuthState } from "@earendil-works/pi-mcp/oauth";
 import { DurableObject } from "cloudflare:workers";
 import { catalogEntry, clientEnvPrefix } from "./catalog";
+import { deleteBotBackup } from "./backups";
 import { clientMetadataPath, codemodeOAuth, mcpCallbackPath, mcpOAuth, type OAuthClient } from "./codemode-auth";
 import { claudeModelId, defaultEffort } from "./env";
 import { codemodeServer, isBuiltInServer, listTools, type McpServerConfig, type McpServerSummary, serverSummary } from "./mcp";
@@ -44,8 +45,13 @@ export interface GroupSummary {
 const defaultBotName = "Flare";
 const maxErrorChars = 200;
 const tokenRefreshMarginMs = 60_000;
+const codemodePendingKey = "codemodeOAuthPending";
+const pendingKey = (id: string): string => `oauthPending:${id}`;
 
 export class User extends DurableObject<Env> {
+  #serverRefreshes = new Map<string, Promise<string | null>>();
+  #codemodeRefresh: Promise<string | null> | undefined;
+
   async list(): Promise<BotSummary[]> {
     if (this.#bots().length > 0) return this.#bots();
     return this.ctx.blockConcurrencyWhile(async () => {
@@ -88,10 +94,12 @@ export class User extends DurableObject<Env> {
     this.ctx.storage.kv.put("vault", this.#secrets().map((secret) => ({ ...secret, botIds: secret.botIds.filter((botId) => botId !== id) })));
     for (const group of this.groups().filter((candidate) => candidate.memberIds.includes(id))) {
       const memberIds = group.memberIds.filter((member) => member !== id);
+      await this.env.GROUP.getByName(group.id).removeMember(id);
       if (memberIds.length === 0) await this.deleteGroup(group.id);
       else this.ctx.storage.kv.put("groups", this.groups().map((candidate) => (candidate.id === group.id ? { ...candidate, memberIds } : candidate)));
     }
     await this.env.BOT.getByName(id).destroy();
+    await deleteBotBackup(this.env, id);
   }
 
   async renameGroup(id: string, name: string): Promise<void> {
@@ -239,20 +247,24 @@ export class User extends DurableObject<Env> {
     const server = this.#storedMcpServers().find((candidate) => candidate.id === id && candidate.auth === "oauth");
     if (server === undefined) throw new Error("No app with that id");
     this.ctx.storage.kv.put("oauthOrigin", origin);
-    this.ctx.storage.kv.delete(`oauth:${id}`);
+    this.ctx.storage.kv.delete(pendingKey(id));
     this.ctx.storage.kv.put("oauthRequests", { ...this.#oauthRequests(), [id]: request });
     let target: URL | undefined;
-    const result = await authorizeMcp(this.#serverProvider(server, (url) => { target = url; }), this.#flowOptions(server));
-    if (result === "AUTHORIZED") return `${origin}/`;
+    const result = await authorizeMcp(this.#serverProvider(server, (url) => { target = url; }, pendingKey(id)), this.#flowOptions(server));
+    if (result === "AUTHORIZED") {
+      this.#promoteServer(id);
+      return `${origin}/`;
+    }
     if (target === undefined) throw new Error(`${server.name} did not ask for a sign-in`);
     for (const [key, value] of Object.entries(catalogEntry(server.catalogId)?.authParams ?? {})) target.searchParams.set(key, value);
     return target.toString();
   }
 
   async finishServerAuth(input: { code: string; state: string; iss?: string }): Promise<FinishedConnection> {
-    const server = this.#storedMcpServers().find((candidate) => candidate.auth === "oauth" && this.#oauthState(candidate.id)?.oauthState === input.state);
+    const server = this.#storedMcpServers().find((candidate) => candidate.auth === "oauth" && this.ctx.storage.kv.get<McpOAuthState>(pendingKey(candidate.id))?.oauthState === input.state);
     if (server === undefined) throw new Error("Sign-in state does not match");
-    await authorizeMcp(this.#serverProvider(server, () => undefined), { ...this.#flowOptions(server), authorizationCode: input.code, ...(input.iss === undefined ? {} : { iss: input.iss }) });
+    await authorizeMcp(this.#serverProvider(server, () => undefined, pendingKey(server.id)), { ...this.#flowOptions(server), authorizationCode: input.code, ...(input.iss === undefined ? {} : { iss: input.iss }) });
+    this.#promoteServer(server.id);
     const request = this.#oauthRequests()[server.id] ?? null;
     const { [server.id]: _done, ...rest } = this.#oauthRequests();
     this.ctx.storage.kv.put("oauthRequests", rest);
@@ -260,20 +272,32 @@ export class User extends DurableObject<Env> {
   }
 
   serverToken(id: string, refresh: boolean): Promise<string | null> {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const server = this.#storedMcpServers().find((candidate) => candidate.id === id && candidate.auth === "oauth");
-      const state = this.#oauthState(id);
-      if (server === undefined || state?.tokens === undefined) return null;
-      const fresh = state.tokensExpireAt === undefined || state.tokensExpireAt - tokenRefreshMarginMs > Date.now();
-      if (fresh && !refresh) return state.tokens.access_token;
-      const provider = this.#serverProvider(server, () => undefined);
-      const result = await authorizeMcp(provider, this.#flowOptions(server)).catch(() => "REDIRECT" as const);
-      return result === "AUTHORIZED" ? ((await provider.tokens())?.access_token ?? null) : null;
-    });
+    const server = this.#storedMcpServers().find((candidate) => candidate.id === id && candidate.auth === "oauth");
+    const state = this.#oauthState(id);
+    if (server === undefined || state?.tokens === undefined) return Promise.resolve(null);
+    const fresh = state.tokensExpireAt === undefined || state.tokensExpireAt - tokenRefreshMarginMs > Date.now();
+    if (fresh && !refresh) return Promise.resolve(state.tokens.access_token);
+    const running = this.#serverRefreshes.get(id);
+    if (running !== undefined) return running;
+    const provider = this.#serverProvider(server, () => undefined);
+    const started = authorizeMcp(provider, this.#flowOptions(server))
+      .catch(() => "REDIRECT" as const)
+      .then(async (result) => (result === "AUTHORIZED" ? ((await provider.tokens())?.access_token ?? null) : null))
+      .finally(() => this.#serverRefreshes.delete(id));
+    this.#serverRefreshes.set(id, started);
+    return started;
+  }
+
+  #promoteServer(id: string): void {
+    const pending = this.ctx.storage.kv.get<McpOAuthState>(pendingKey(id));
+    if (pending === undefined) return;
+    this.ctx.storage.kv.put(`oauth:${id}`, pending);
+    this.ctx.storage.kv.delete(pendingKey(id));
   }
 
   disconnectServer(id: string): void {
     this.ctx.storage.kv.delete(`oauth:${id}`);
+    this.ctx.storage.kv.delete(pendingKey(id));
   }
 
   #oauthState(id: string): McpOAuthState | undefined {
@@ -299,10 +323,10 @@ export class User extends DurableObject<Env> {
     return typeof clientSecret === "string" && clientSecret !== "" ? { clientId, clientSecret } : { clientId };
   }
 
-  #serverProvider(server: McpServerConfig, onRedirect: (url: URL) => void) {
+  #serverProvider(server: McpServerConfig, onRedirect: (url: URL) => void, key = `oauth:${server.id}`) {
     const origin = this.ctx.storage.kv.get<string>("oauthOrigin") ?? this.env.FLAREBOT_APP_URL;
     const cimd = catalogEntry(server.catalogId)?.auth === "cimd" && origin.startsWith("https://") ? { url: `${origin}${clientMetadataPath}`, redirectUrl: `${origin}${mcpCallbackPath}` } : undefined;
-    return mcpOAuth({ serverUrl: server.url, redirectUrl: `${origin}${mcpCallbackPath}`, store: { load: () => this.#oauthState(server.id), save: (state) => this.ctx.storage.kv.put(`oauth:${server.id}`, state) }, onRedirect, client: this.#oauthClient(server.catalogId), cimd });
+    return mcpOAuth({ serverUrl: server.url, redirectUrl: `${origin}${mcpCallbackPath}`, store: { load: () => this.ctx.storage.kv.get<McpOAuthState>(key), save: (state) => this.ctx.storage.kv.put(key, state) }, onRedirect, client: this.#oauthClient(server.catalogId), cimd });
   }
 
   mcpServer(id: string): McpServerConfig | null {
@@ -311,42 +335,60 @@ export class User extends DurableObject<Env> {
 
   async connectCodemode(origin: string): Promise<string> {
     this.ctx.storage.kv.put("codemodeOrigin", origin);
-    this.ctx.storage.kv.delete("codemodeOAuth");
+    this.ctx.storage.kv.delete(codemodePendingKey);
     let target: URL | undefined;
-    const result = await authorizeMcp(this.#codemodeProvider((url) => { target = url; }), { serverUrl: this.env.CODEMODE_MCP_URL });
+    const result = await authorizeMcp(this.#codemodeProvider((url) => { target = url; }, codemodePendingKey), { serverUrl: this.env.CODEMODE_MCP_URL });
+    if (result === "AUTHORIZED") {
+      this.#promoteCodemode();
+      throw new Error("codemode is already signed in");
+    }
     if (result !== "REDIRECT" || target === undefined) throw new Error("codemode did not ask for a sign-in");
     return target.toString();
   }
 
   async finishCodemode(input: { code: string; state: string; iss?: string }): Promise<void> {
-    const provider = this.#codemodeProvider(() => undefined);
-    if (this.#codemodeState()?.oauthState !== input.state) throw new Error("codemode sign-in state does not match");
+    const provider = this.#codemodeProvider(() => undefined, codemodePendingKey);
+    if (this.ctx.storage.kv.get<McpOAuthState>(codemodePendingKey)?.oauthState !== input.state) throw new Error("codemode sign-in state does not match");
     await authorizeMcp(provider, { serverUrl: this.env.CODEMODE_MCP_URL, authorizationCode: input.code, ...(input.iss === undefined ? {} : { iss: input.iss }) });
+    this.#promoteCodemode();
+  }
+
+  #promoteCodemode(): void {
+    const pending = this.ctx.storage.kv.get<McpOAuthState>(codemodePendingKey);
+    if (pending === undefined) return;
+    this.ctx.storage.kv.put("codemodeOAuth", pending);
+    this.ctx.storage.kv.delete(codemodePendingKey);
   }
 
   disconnectCodemode(): void {
     this.ctx.storage.kv.delete("codemodeOAuth");
+    this.ctx.storage.kv.delete(codemodePendingKey);
   }
 
   codemodeToken(refresh: boolean): Promise<string | null> {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const state = this.#codemodeState();
-      if (state?.tokens === undefined) return null;
-      const fresh = state.tokensExpireAt === undefined || state.tokensExpireAt - tokenRefreshMarginMs > Date.now();
-      if (fresh && !refresh) return state.tokens.access_token;
-      const provider = this.#codemodeProvider(() => undefined);
-      const result = await authorizeMcp(provider, { serverUrl: this.env.CODEMODE_MCP_URL }).catch(() => "REDIRECT" as const);
-      return result === "AUTHORIZED" ? ((await provider.tokens())?.access_token ?? null) : null;
-    });
+    const state = this.#codemodeState();
+    if (state?.tokens === undefined) return Promise.resolve(null);
+    const fresh = state.tokensExpireAt === undefined || state.tokensExpireAt - tokenRefreshMarginMs > Date.now();
+    if (fresh && !refresh) return Promise.resolve(state.tokens.access_token);
+    if (this.#codemodeRefresh !== undefined) return this.#codemodeRefresh;
+    const provider = this.#codemodeProvider(() => undefined);
+    const started = authorizeMcp(provider, { serverUrl: this.env.CODEMODE_MCP_URL })
+      .catch(() => "REDIRECT" as const)
+      .then(async (result) => (result === "AUTHORIZED" ? ((await provider.tokens())?.access_token ?? null) : null))
+      .finally(() => {
+        this.#codemodeRefresh = undefined;
+      });
+    this.#codemodeRefresh = started;
+    return started;
   }
 
   #codemodeState(): McpOAuthState | undefined {
     return this.ctx.storage.kv.get<McpOAuthState>("codemodeOAuth");
   }
 
-  #codemodeProvider(onRedirect: (url: URL) => void) {
+  #codemodeProvider(onRedirect: (url: URL) => void, key = "codemodeOAuth") {
     const origin = this.ctx.storage.kv.get<string>("codemodeOrigin") ?? this.env.FLAREBOT_APP_URL;
-    return codemodeOAuth(this.env, origin, { load: () => this.#codemodeState(), save: (state) => this.ctx.storage.kv.put("codemodeOAuth", state) }, onRedirect);
+    return codemodeOAuth(this.env, origin, { load: () => this.ctx.storage.kv.get<McpOAuthState>(key), save: (state) => this.ctx.storage.kv.put(key, state) }, onRedirect);
   }
 
   async addMcpServer(input: { name: string; url: string; description: string; token: string; catalogId?: string }): Promise<AddMcpResult> {
@@ -389,8 +431,9 @@ export class User extends DurableObject<Env> {
   }
 
   async storeSecret(name: string, value: string, botId: string): Promise<void> {
+    const box = await seal(this.env, name, value);
     const existing = this.#secrets().find((secret) => secret.name === name);
-    const sealed: SealedSecret = { name, botIds: [...new Set([...(existing?.botIds ?? []), botId])], createdAt: Date.now(), ...(await seal(this.env, name, value)) };
+    const sealed: SealedSecret = { name, botIds: [...new Set([...(existing?.botIds ?? []), botId])], createdAt: Date.now(), ...box };
     this.ctx.storage.kv.put("vault", [...this.#secrets().filter((secret) => secret.name !== name), sealed].sort((a, b) => a.name.localeCompare(b.name)));
   }
 

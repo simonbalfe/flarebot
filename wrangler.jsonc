@@ -57,6 +57,7 @@
     { "tag": "v2", "new_sqlite_classes": ["Group"] },
     { "tag": "v3", "new_sqlite_classes": ["Mac"] },
     { "tag": "v4", "new_sqlite_classes": ["ModelContainer"] },
-    { "tag": "v5", "new_sqlite_classes": ["SharedComputer"] }
+    { "tag": "v5", "new_sqlite_classes": ["SharedComputer"] },
+    { "tag": "v6", "deleted_classes": ["Computer"] }
   ]
 }

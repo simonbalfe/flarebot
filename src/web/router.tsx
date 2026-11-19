@@ -5,6 +5,7 @@ import { isSignedIn } from "./api";
 import { Workspace } from "./App";
 import { Toaster } from "./components/ui/sonner";
 import { ConnectMac } from "./ConnectMac";
+import { keys } from "./queries";
 import { SignIn } from "./SignIn";
 
 const optionalText = z.string().min(1).optional().catch(undefined);
@@ -24,7 +25,7 @@ export type WorkspaceSearch = z.infer<typeof workspaceSearch>;
 const connectMacSearch = z.object({ code: z.string().optional().catch(undefined) });
 
 function Root() {
-  const session = useQuery({ queryKey: ["session"], queryFn: isSignedIn, staleTime: Infinity });
+  const session = useQuery({ queryKey: keys.session, queryFn: isSignedIn, staleTime: Infinity });
   if (session.data === undefined) return <div className="h-svh bg-fb-pane" />;
   if (!session.data) return <SignIn />;
   return (

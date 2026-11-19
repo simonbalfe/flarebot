@@ -7,14 +7,14 @@ import { Button } from "@/components/ui/button";
 export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
 export const Conversation = ({ className, ...props }: ConversationProps) => (
-  <StickToBottom className={cn("relative min-h-0 flex-1 overflow-y-hidden", className)} initial="instant" resize="smooth" role="log" {...props} />
+  <StickToBottom className={cn("relative min-h-0 flex-1 overflow-hidden", className)} initial="instant" resize="smooth" role="log" {...props} />
 );
 
 export type ConversationContentProps = ComponentProps<typeof StickToBottom.Content>;
 
 export const ConversationContent = ({ className, scrollClassName, ...props }: ConversationContentProps) => (
   <StickToBottom.Content
-    scrollClassName={cn("[scrollbar-width:none]", scrollClassName)}
+    scrollClassName={cn("absolute inset-0 [scrollbar-width:none]", scrollClassName)}
     className={cn("flex min-h-full w-full flex-col gap-1.5 px-3 py-4 md:px-5", className)}
     {...props}
   />

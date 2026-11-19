@@ -48,11 +48,11 @@ export type ConnectionRequestSummary = Omit<ConnectionRequest, "origin">;
 export type ConnectionAsk = { kind: "ready"; name: string } | { kind: "pending"; name: string } | { kind: "error"; error: string };
 
 export function connectedMessage(name: string): string {
-  return `[Connected]\n${name} is connected and switched on for you. Continue with mcp_list_tools.`;
+  return `${systemMark}[Connected]\n${name} is connected and switched on for you. Continue with mcp_list_tools.`;
 }
 
 export function connectionDismissedMessage(name: string): string {
-  return `[Connection dismissed]\nThe user did not connect ${name}.`;
+  return `${systemMark}[Connection dismissed]\nThe user did not connect ${name}.`;
 }
 
 export interface ActionEntry {
@@ -80,8 +80,9 @@ export const maxGrants = 50;
 export const maxActions = 500;
 export const shownActions = 30;
 export const maxDetailChars = 1500;
+export const systemMark = "\u2063";
 export const secretNamePattern = /^[A-Z][A-Z0-9_]{0,39}$/;
-const noticePattern = /^\[(Approval: [a-z ]+|Secret saved|Secret dismissed|Connected|Connection dismissed)\]\n?([\s\S]*)$/;
+const noticePattern = /^\u2063\[(Approval: [a-z ]+|Secret saved|Secret dismissed|Connected|Connection dismissed)\]\n?([\s\S]*)$/;
 
 export const decisionLabels: Record<Decision, string> = { once: "allowed once", always: "always allowed", deny: "denied" };
 
@@ -96,15 +97,15 @@ export function secretRequestSummary(request: SecretRequest): SecretRequestSumma
 
 export function decisionMessage(decision: Decision, title: string): string {
   const next = decision === "deny" ? "Do not retry it. Tell the user what you will do instead." : "Repeat exactly the same call now.";
-  return `[Approval: ${decisionLabels[decision]}]\n${title}\n${next}`;
+  return `${systemMark}[Approval: ${decisionLabels[decision]}]\n${title}\n${next}`;
 }
 
 export function secretSavedMessage(name: string): string {
-  return `[Secret saved]\n${name} is ready. Continue with type_secret or run_linux secrets.`;
+  return `${systemMark}[Secret saved]\n${name} is ready. Continue with type_secret or run_linux secrets.`;
 }
 
 export function secretDismissedMessage(name: string): string {
-  return `[Secret dismissed]\nThe user did not enter ${name}. Do not ask for it in chat.`;
+  return `${systemMark}[Secret dismissed]\nThe user did not enter ${name}. Do not ask for it in chat.`;
 }
 
 export function parseNotice(text: string): { label: string; text: string } | null {

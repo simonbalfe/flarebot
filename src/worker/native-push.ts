@@ -14,6 +14,7 @@ const apnsTokenLifetimeMs = 50 * 60 * 1000;
 const fcmScope = "https://www.googleapis.com/auth/firebase.messaging";
 const googleTokenUrl = "https://oauth2.googleapis.com/token";
 const encoder = new TextEncoder();
+const fetchTimeoutMs = 10_000;
 
 const serviceAccountSchema = z.object({
   project_id: z.string(),
@@ -82,6 +83,7 @@ async function sendApns(env: Env, token: string, message: PushMessage): Promise<
         "content-type": "application/json",
       },
       body,
+      signal: AbortSignal.timeout(fetchTimeoutMs),
     });
     if (response.ok) return "sent";
     if (response.status === 410) return "gone";
@@ -102,6 +104,7 @@ async function fcmAccessToken(account: z.infer<typeof serviceAccountSchema>): Pr
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+    signal: AbortSignal.timeout(fetchTimeoutMs),
   });
   if (!response.ok) throw new Error(`Google token request answered ${response.status}`);
   const token = googleTokenSchema.parse(await response.json());
@@ -123,11 +126,12 @@ async function sendFcm(env: Env, token: string, message: PushMessage): Promise<P
         android: { priority: "HIGH", notification: { tag: message.tag } },
       },
     }),
+    signal: AbortSignal.timeout(fetchTimeoutMs),
   });
   if (response.ok) return "sent";
   const error = fcmErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
   const codes = [error?.status, ...(error?.details ?? []).map((detail) => detail.errorCode)];
-  if (response.status === 404 || codes.includes("UNREGISTERED")) return "gone";
+  if (codes.includes("UNREGISTERED")) return "gone";
   console.error(JSON.stringify({ event: "push_failed", platform: "android", status: response.status, codes }));
   return "failed";
 }
