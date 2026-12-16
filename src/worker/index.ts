@@ -850,12 +850,34 @@ app.put("/api/computer/files", requireApp, doc({ id: "writeComputerFile", tag: "
   return c.json({ path: query.path, bytes: contents.length });
 });
 
+const vncStaticPattern = /\.(?:js|css|svg|png|woff2?|ttf|ico|json)$/i;
+
 app.all(`${vncPrefix}/*`, async (c) => {
   const url = new URL(c.req.url);
   url.pathname = url.pathname.slice(vncPrefix.length);
   const headers = new Headers(c.req.raw.headers);
   for (const name of ["cookie", "authorization", "origin"]) headers.delete(name);
-  return computer(c.env).fetch(new Request(url, new Request(c.req.raw, { headers })));
+  const isUpgrade = headers.get("upgrade")?.toLowerCase() === "websocket";
+  if (isUpgrade || c.req.method !== "GET") {
+    return computer(c.env).fetch(new Request(url, new Request(c.req.raw, { headers })));
+  }
+  let response: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      response = await computer(c.env).fetch(new Request(url, { method: "GET", headers }));
+      if (response.status < 500) break;
+    } catch {
+      response = null;
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+  }
+  if (response === null) return c.json({ error: "Computer is starting" }, 503);
+  if (response.status === 200 && vncStaticPattern.test(url.pathname)) {
+    const replyHeaders = new Headers(response.headers);
+    replyHeaders.set("cache-control", "private, max-age=3600");
+    return new Response(response.body, { status: response.status, headers: replyHeaders });
+  }
+  return response;
 });
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

@@ -924,36 +924,38 @@ export function Workspace() {
         {summary === undefined ? null : (
           <ThreadBar threads={shown?.threads ?? view?.threads ?? []} projects={projects} current={threadId} onOpen={(id) => void go({ thread: id ?? undefined })} onNew={(project) => void newThread(project)} onRename={setRenamingThread} onClose={(id) => void closeThread(id)} />
         )}
-        {shown === null || currentId === null ? <div className="flex-1" /> : <Transcript
-          key={viewKeyOf(currentId, threadId)}
-          view={shown}
-          bots={bots}
-          pending={shownPending}
-          onTakeOver={openComputer}
-          cards={{
-            onDecide: async (approvalId, decision) => {
-              if (currentId === null) return false;
-              const done = await guard(() => api.decideApproval(currentId, approvalId, decision).then(() => true));
-              await loadView(currentId, threadId);
-              return done === true;
-            },
-            onSubmitSecret: async (requestId, value) => {
-              if (currentId === null) return false;
-              const saved = await guard(() => api.submitSecret(currentId, requestId, value).then(() => true));
-              await Promise.all([loadView(currentId, threadId), loadSecrets()]);
-              return saved === true;
-            },
-            onDismissSecret: (requestId) => currentId !== null && void guard(() => api.dismissSecret(currentId, requestId)).then(() => loadView(currentId, threadId)),
-            onConnect: async (serverId, requestId) => {
-              if (currentId === null) return false;
-              const result = await guard(() => api.connectServer(serverId, { botId: currentId, requestId }));
-              if (result === undefined) return false;
-              window.location.href = result.url;
-              return true;
-            },
-            onDismissConnection: (requestId) => currentId !== null && void guard(() => api.dismissConnection(currentId, requestId)).then(() => loadView(currentId, threadId)),
-          }}
-        />}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {shown === null || currentId === null ? <div className="flex-1" /> : <Transcript
+            key={viewKeyOf(currentId, threadId)}
+            view={shown}
+            bots={bots}
+            pending={shownPending}
+            onTakeOver={openComputer}
+            cards={{
+              onDecide: async (approvalId, decision) => {
+                if (currentId === null) return false;
+                const done = await guard(() => api.decideApproval(currentId, approvalId, decision).then(() => true));
+                await loadView(currentId, threadId);
+                return done === true;
+              },
+              onSubmitSecret: async (requestId, value) => {
+                if (currentId === null) return false;
+                const saved = await guard(() => api.submitSecret(currentId, requestId, value).then(() => true));
+                await Promise.all([loadView(currentId, threadId), loadSecrets()]);
+                return saved === true;
+              },
+              onDismissSecret: (requestId) => currentId !== null && void guard(() => api.dismissSecret(currentId, requestId)).then(() => loadView(currentId, threadId)),
+              onConnect: async (serverId, requestId) => {
+                if (currentId === null) return false;
+                const result = await guard(() => api.connectServer(serverId, { botId: currentId, requestId }));
+                if (result === undefined) return false;
+                window.location.href = result.url;
+                return true;
+              },
+              onDismissConnection: (requestId) => currentId !== null && void guard(() => api.dismissConnection(currentId, requestId)).then(() => loadView(currentId, threadId)),
+            }}
+          />}
+        </div>
         {summary === undefined ? null : (
           <Composer
             key={`${summary.id}:${threadId ?? "main"}`}
