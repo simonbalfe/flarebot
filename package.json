@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "scripts/dev.sh",
+    "vps": "bun vps/server.ts",
+    "agy:bridge": "bun scripts/agy-bridge.ts",
     "claude:local": "scripts/claude-local.sh",
     "build": "vite build",
     "types": "wrangler types",

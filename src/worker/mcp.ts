@@ -51,7 +51,7 @@ export function isBuiltInServer(id: string): boolean {
   return id === codemodeServerId;
 }
 
-export function codemodeServer(env: Env, agent?: { name: string; authProvider: AuthProvider }): McpServerConfig {
+export function codemodeServer(env: { CODEMODE_MCP_URL: string }, agent?: { name: string; authProvider: AuthProvider }): McpServerConfig {
   const base = { id: codemodeServerId, name: codemodeServerId, url: env.CODEMODE_MCP_URL, description: codemodeDescription };
   return agent === undefined ? { ...base, headers: {} } : { ...base, headers: { "x-codemode-agent": agent.name }, authProvider: agent.authProvider };
 }

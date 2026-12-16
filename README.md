@@ -69,6 +69,8 @@ Open http://127.0.0.1:8787. The first run builds the computer image, which takes
 | Command | What it does |
 | --- | --- |
 | `bun run dev` | Start the app and computer locally |
+| `bun run vps` | Run Flarebot standalone on a VPS or Mac with local SQLite (`FLAREBOT_DATA_DIR`, `PORT`, optional `FLAREBOT_API_KEY`) |
+| `bun run agy:bridge` | Run the OpenAI-compatible Antigravity CLI bridge (`PORT=48790`, optional `AGY_BRIDGE_TOKEN`) |
 | `bun run typecheck` | Check types |
 | `bun run build` | Build for production |
 | `scripts/deploy.sh` | Deploy, including migrations and secrets |

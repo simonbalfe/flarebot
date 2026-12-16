@@ -12,8 +12,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
-import { claudeProviderId } from "./claude";
-import { modelLabels, models as claudeModels } from "./env";
+import { claudeProviderId, modelLabels, models as claudeModels } from "../core/constants";
 
 export const builtinProviderIds = [
   "openai-codex",

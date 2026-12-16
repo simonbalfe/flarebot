@@ -72,8 +72,8 @@ For one user over a 30-day month, from [Containers pricing](https://developers.c
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Universal Provider Registry | Replace Claude-only model config with a dynamic `pi-ai` provider registry: ChatGPT Plus/Pro & GitHub Copilot device-code OAuth, Cloudflare Workers AI, Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral, custom OpenAI-compatible endpoints (Ollama/vLLM/LiteLLM), plus `scripts/agy-bridge.ts` for Antigravity subscriptions | Done |
-| 2. Extract `src/core/` | Separate `Bot`, `User`, `Group`, tools, MCP, routines, approvals and Hono routes from `cloudflare:workers` behind host interfaces (`src/core/host.ts`, `src/hosts/cloudflare/storage.ts`, `vps/storage.ts`, `vps/workspace.ts`) | In progress (host interfaces + Cloudflare & VPS storage/workspace adapters built; actor extraction next) |
-| 3. VPS Host (`src/hosts/vps/`) | Run the same core on a Linux VPS with `openNodeSqliteStorage`, local SQLite Better Auth, local git + `bwrap` workspaces, local Chrome CDP, and native CLI/ACP bridges (`claude`, `agy`, `codex`) | Planned |
+| 2. Extract `src/core/` | Separate shared constants, host interfaces (`src/core/host.ts`), vault, providers, OAuth, MCP and view from `cloudflare:workers` | Done |
+| 3. VPS Host (`vps/`) | Standalone Bun/SQLite Flarebot server (`bun run vps`) using `SqliteStorage` over `bun:sqlite`, local git workspaces, all 11 built-in `pi-ai` providers + OAuth + custom endpoints + `bun run agy:bridge`, serving the same web UI | Done (core bots, tools, MCP, providers, UI; group chats & routines parity next) |
 | 4. Hybrid Mode | Run 100% Cloudflare, 100% VPS, or Cloudflare UI + VPS inference/tools over the shared WebSocket bridge | Planned |
 
 ## Next steps

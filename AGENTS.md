@@ -59,7 +59,10 @@ Run both checks after every code change. Docker or OrbStack must be running for 
 | `computer/` | Desktop image, cookie loader, and `browser-tab.mjs` (CDP tab control, sent by the Worker at run time) |
 | `src-tauri/` | Tauri 2 shell around the same web UI for the Mac only: `tauri.conf.json` plus the `tauri.macos.conf.json` override, `src/lib.rs` (entry point), `src/desktop.rs` (starts and stops the bundled `flarebot-local` daemon, hides the window on close), and icons. Crate and CLI pins are exact |
 | `capacitor.config.ts`, `android/`, `ios/` | Capacitor shells for the Android and iPhone apps, loading the deployed URL. The native projects are committed and edited by hand; `cap sync` only rewrites the gitignored web copy and config |
-| `scripts/` | Local dev, deploy, cookie import, copying files to the computer, `tauri.sh` (`tauri.sh dev|build`, which points the Mac window and daemon at the deployed URL), `cap.sh` (web build and `cap sync` with the deployed URL, then any `cap` command), and `android-release.sh` (signed release APK, key from Infisical) |
+| `src/core/` | Platform-free constants (`constants.ts`) and host interfaces (`host.ts`) shared between Cloudflare and VPS |
+| `src/hosts/cloudflare/` | Cloudflare Durable Object adapter implementing `ActorStorage` |
+| `vps/` | Standalone VPS/Mac server (`bun run vps`): `storage.ts` (`BunSqliteDatabase` for `pi-durable` `SqliteStorage`), `workspace.ts` (local git + bash), `actors.ts` (`VpsUser`, `VpsBot`), and `server.ts` (Hono API + built SPA) |
+| `scripts/` | Local dev, deploy, cookie import, `agy-bridge.ts` (OpenAI-compatible Antigravity CLI bridge), copying files to the computer, `tauri.sh` (`tauri.sh dev|build`, which points the Mac window and daemon at the deployed URL), `cap.sh` (web build and `cap sync` with the deployed URL, then any `cap` command), and `android-release.sh` (signed release APK, key from Infisical) |
 
 ## Rules
 
