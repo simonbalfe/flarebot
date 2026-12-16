@@ -1,4 +1,4 @@
-import type { ApiKeyCredential } from "@earendil-works/pi-ai";
+import type { Credential, OAuthCredential } from "@earendil-works/pi-ai";
 import { authorizeMcp, type McpOAuthState } from "@earendil-works/pi-mcp/oauth";
 import { DurableObject } from "cloudflare:workers";
 import { catalogEntry, clientEnvPrefix } from "./catalog";
@@ -7,7 +7,8 @@ import { clientMetadataPath, codemodeOAuth, mcpCallbackPath, mcpOAuth, type OAut
 import { defaultEffort } from "./env";
 import { codemodeServer, isBuiltInServer, listTools, type McpServerConfig, type McpServerSummary, serverSummary } from "./mcp";
 import { addCli, type CliSummary, ensurePool, inspectSkill, type PoolKind, publishCli, publishSkill, removeItem, unpackUpload } from "./pool";
-import { availableModels, type BuiltinProviderId, customProviderId, type CustomProviderSpec, customProviderSpecOf, isBuiltinProviderId, type ModelOption, providerSummaries, type ProviderSummary, type StoredCustomProvider, type StoredProvider } from "./providers";
+import { availableModels, type BuiltinProviderId, customProviderId, type CustomProviderSpec, customProviderSpecOf, isBuiltinProviderId, type ModelOption, providerSummaries, type ProviderSummary, type StoredCustomProvider, type StoredOAuthProvider, type StoredProvider } from "./providers";
+import { isOAuthProviderId, type PendingDeviceLogin, pollDeviceLogin, startDeviceLogin } from "./provider-oauth";
 import { type PushDevice, sendDevicePush } from "./native-push";
 import { createVapidKeys, type PushMessage, type PushSubscriptionInput, sendPush, type VapidKeys } from "./push";
 import { projectExists } from "./repos";
@@ -586,13 +587,54 @@ export class User extends DurableObject<Env> {
     return summary;
   }
 
+  async startProviderDeviceLogin(id: string): Promise<{ userCode: string; verificationUrl: string; intervalSeconds: number }> {
+    if (!isOAuthProviderId(id)) throw new Error(`Provider ${id} does not support device sign-in`);
+    const pending = await startDeviceLogin(id);
+    this.ctx.storage.kv.put(`providerDevice:${id}`, pending);
+    return { userCode: pending.userCode, verificationUrl: pending.verificationUrl, intervalSeconds: pending.intervalSeconds };
+  }
+
+  async pollProviderDeviceLogin(id: string): Promise<{ status: "pending" | "expired" | "complete" } | { status: "error"; error: string }> {
+    if (!isOAuthProviderId(id)) return { status: "error", error: `Provider ${id} does not support device sign-in` };
+    const pending = this.ctx.storage.kv.get<PendingDeviceLogin>(`providerDevice:${id}`);
+    if (pending === undefined) return { status: "expired" };
+    const result = await pollDeviceLogin(pending);
+    if (result.status === "pending") return { status: "pending" };
+    this.ctx.storage.kv.delete(`providerDevice:${id}`);
+    if (result.status === "expired") return { status: "expired" };
+    if (result.status === "error") return { status: "error", error: result.error };
+    await this.saveProviderOAuthCredential(id, result.credential);
+    return { status: "complete" };
+  }
+
+  async saveProviderOAuthCredential(id: BuiltinProviderId, credential: OAuthCredential): Promise<void> {
+    const sealed = await seal(this.env, `provider:${id}`, JSON.stringify(credential));
+    const next: StoredOAuthProvider = { id, kind: "oauth", iv: sealed.iv, data: sealed.data, updatedAt: Date.now() };
+    this.ctx.storage.kv.put("providers", [...this.#storedProviders().filter((item) => item.id !== id), next]);
+  }
+
+  async updateProviderCredential(id: string, credential: Credential): Promise<void> {
+    if (credential.type === "oauth" && isBuiltinProviderId(id)) {
+      await this.saveProviderOAuthCredential(id, credential);
+      return;
+    }
+    if (credential.type === "api_key" && credential.key && isBuiltinProviderId(id)) {
+      await this.setBuiltinProvider(id, { apiKey: credential.key, ...(credential.env?.CLOUDFLARE_ACCOUNT_ID ? { accountId: credential.env.CLOUDFLARE_ACCOUNT_ID } : {}) });
+    }
+  }
+
   removeProvider(id: string): void {
+    this.ctx.storage.kv.delete(`providerDevice:${id}`);
     this.ctx.storage.kv.put("providers", this.#storedProviders().filter((item) => item.id !== id));
   }
 
-  async providerCredential(id: string): Promise<ApiKeyCredential | null> {
+  async providerCredential(id: string): Promise<Credential | null> {
     const item = this.#storedProviders().find((candidate) => candidate.id === id);
     if (item === undefined) return null;
+    if (item.kind === "oauth") {
+      const raw = await unseal(this.env, { name: `provider:${id}`, botIds: [], createdAt: item.updatedAt, iv: item.iv, data: item.data });
+      return JSON.parse(raw) as OAuthCredential;
+    }
     if (item.kind === "custom") {
       if (item.iv === null || item.data === null) return null;
       const key = await unseal(this.env, { name: `provider:${id}`, botIds: [], createdAt: item.updatedAt, iv: item.iv, data: item.data });

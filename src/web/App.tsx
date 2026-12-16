@@ -1087,6 +1087,9 @@ export function Workspace() {
             await guard(() => api.addCustomProvider(input));
             await refresh(keys.providers, keys.bots);
           }}
+          onOAuthConnected={async () => {
+            await refresh(keys.providers, keys.bots);
+          }}
           onRemove={async (id) => {
             await guard(() => api.removeProvider(id));
             await refresh(keys.providers, keys.bots);

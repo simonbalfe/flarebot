@@ -14,7 +14,7 @@ Inspired by the UX of [Grok Bot](https://docs.x.ai/grok-bot/overview).
 | --- | --- |
 | Named Bots with a role, chat, steering and stop | Built |
 | Memory managed through chat, and a model and effort picker per Bot | Built |
-| Multi-provider model registry: Cloudflare Workers AI, Google Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral and custom OpenAI-compatible endpoints (Ollama, vLLM, LiteLLM), configured in Details > Providers | Built |
+| Multi-provider model registry: ChatGPT Plus/Pro & GitHub Copilot device-code OAuth, Cloudflare Workers AI, Google Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral, custom OpenAI-compatible endpoints (Ollama, vLLM, LiteLLM) and `scripts/agy-bridge.ts` for Antigravity subscriptions, configured in Details > Providers | Built |
 | One shared computer and Chrome, with a window per Bot | Built, tab control tested locally |
 | Each Bot's files live in its own Durable Object: file tools, a just-bash shell and git run without the computer; `run_linux` uses the computer for real binaries and builds | Built, not yet run by a Bot |
 | Threads per Bot: start, switch, rename, stop and close | Built, start and close tested locally |

@@ -18,7 +18,8 @@ Run both checks after every code change. Docker or OrbStack must be running for 
 | `src/worker/index.ts` | API routes and the screen proxy |
 | `src/worker/bot.ts` | `Bot` Durable Object: Pi harness, role, memory, mailbox, outbox, takeover, owed replies per submission |
 | `src/worker/claude.ts` | Pi provider and one-shot text call that send model turns to the connected Mac through `Mac.modelTurn`, or to the Bot's `ModelContainer` when no Mac is ready, and forward the bridge's events |
-| `src/worker/providers.ts` | Universal `pi-ai` provider registry: built-in API providers (Cloudflare Workers AI, Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral), custom OpenAI-compatible endpoints, and vault-backed dynamic `CredentialStore` |
+| `src/worker/providers.ts` | Universal `pi-ai` provider registry: ChatGPT Plus/Pro & GitHub Copilot OAuth, built-in API providers (Cloudflare Workers AI, Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral), custom OpenAI-compatible endpoints, and vault-backed dynamic `CredentialStore` |
+| `src/worker/provider-oauth.ts` | Device-code OAuth flows for `openai-codex` (ChatGPT Plus/Pro) and `github-copilot` |
 | `src/worker/langfuse.ts` | Optional Langfuse trace for each model turn |
 | `src/worker/model-container.ts` | `ModelContainer` Durable Object |
 | `model-container/` | Image and `server.ts` that host the `pi-claude-bridge` extension (exact pin, loaded through `tsx`) behind a minimal Pi extension host. `tsconfig.json` maps the two bridge imports to the type-only files in `types/`, so the bridge's own sources are never type-checked. `bun run claude:local` runs the same server on the Mac, and `CLAUDE_LOCAL_URL` makes the local Worker use it. Keep its pins in step with the root `package.json`, and run `npm install --package-lock-only --ignore-scripts` there after changing them. Upgrade the bridge by bumping its pin and re-running a text turn and a tool-call turn against the container |

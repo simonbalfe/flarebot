@@ -1,9 +1,86 @@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { CheckIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { useState } from "react";
-import type { ProviderSummary } from "./api";
+import { ArrowSquareOutIcon, CheckIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { api, type ProviderSummary } from "./api";
+
+function OAuthRow({ provider, onConnected, onRemove }: { provider: ProviderSummary; onConnected: () => Promise<void>; onRemove: (id: string) => Promise<void> }) {
+  const [device, setDevice] = useState<{ userCode: string; verificationUrl: string; intervalSeconds: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (device === null) return;
+    let active = true;
+    const timer = setInterval(() => {
+      void api.pollProviderDeviceLogin(provider.id).then((result) => {
+        if (!active) return;
+        if (result.status === "complete") {
+          setDevice(null);
+          setError(null);
+          void onConnected();
+        } else if (result.status === "expired") {
+          setDevice(null);
+          setError("Code expired");
+        } else if (result.status === "error") {
+          setDevice(null);
+          setError(result.error);
+        }
+      });
+    }, Math.max(device.intervalSeconds, 3) * 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [device, onConnected, provider.id]);
+
+  const start = () => {
+    setBusy(true);
+    setError(null);
+    void api
+      .startProviderDeviceLogin(provider.id)
+      .then((started) => setDevice(started))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
+
+  const remove = () => {
+    setBusy(true);
+    setDevice(null);
+    void onRemove(provider.id).finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-fb-line py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-medium">{provider.name}</span>
+          <span className="fb-caption text-fb-preview">{provider.modelCount} models · Subscription</span>
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {provider.configured ? (
+            <>
+              <span className="fb-caption flex items-center gap-1 text-fb-preview"><CheckIcon size={12} />Connected</span>
+              <Button size="sm" variant="secondary" aria-label={`Disconnect ${provider.name}`} disabled={busy} onClick={remove}><TrashIcon size={12} /></Button>
+            </>
+          ) : (
+            <Button size="sm" variant="action" disabled={busy} onClick={device === null ? start : () => setDevice(null)}>{device === null ? "Sign in" : "Cancel"}</Button>
+          )}
+        </div>
+      </div>
+      {device !== null ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-fb-line px-2.5 py-2">
+          <span className="font-mono text-sm font-semibold tracking-wider">{device.userCode}</span>
+          <a href={device.verificationUrl} target="_blank" rel="noreferrer" className="fb-caption flex items-center gap-1 font-medium text-fb-accent underline">
+            Open sign-in <ArrowSquareOutIcon size={12} />
+          </a>
+        </div>
+      ) : null}
+      {error !== null ? <span className="fb-caption text-fb-danger">{error}</span> : null}
+    </div>
+  );
+}
 
 function BuiltinRow({ provider, onSave, onRemove }: { provider: ProviderSummary; onSave: (id: string, input: { apiKey: string; accountId?: string }) => Promise<void>; onRemove: (id: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
@@ -71,12 +148,14 @@ export function ProvidersModal({
   providers,
   onSaveBuiltin,
   onAddCustom,
+  onOAuthConnected,
   onRemove,
   onClose,
 }: {
   providers: ProviderSummary[];
   onSaveBuiltin: (id: string, input: { apiKey: string; accountId?: string }) => Promise<void>;
   onAddCustom: (input: { name: string; baseUrl: string; apiKey?: string; models: string[] }) => Promise<void>;
+  onOAuthConnected: () => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -142,9 +221,13 @@ export function ProvidersModal({
               <Button size="sm" variant="secondary" aria-label={`Remove ${provider.name}`} onClick={() => void onRemove(provider.id)}><TrashIcon size={12} /></Button>
             </div>
           ))}
-          {builtins.map((provider) => (
-            <BuiltinRow key={provider.id} provider={provider} onSave={onSaveBuiltin} onRemove={onRemove} />
-          ))}
+          {builtins.map((provider) =>
+            provider.authType === "oauth" ? (
+              <OAuthRow key={provider.id} provider={provider} onConnected={onOAuthConnected} onRemove={onRemove} />
+            ) : (
+              <BuiltinRow key={provider.id} provider={provider} onSave={onSaveBuiltin} onRemove={onRemove} />
+            ),
+          )}
         </div>
       </DialogContent>
     </Dialog>

@@ -200,7 +200,15 @@ export class Bot extends DurableObject<Env> {
       const alarm = await ctx.storage.getAlarm();
       if (alarm === null || alarm > fallback) await ctx.storage.setAlarm(fallback);
 
-      const models = createModels({ credentials: userCredentialStore((providerId) => env.USER.getByName(userName).providerCredential(providerId)) });
+      const models = createModels({
+        credentials: userCredentialStore({
+          read: (providerId) => env.USER.getByName(userName).providerCredential(providerId),
+          write: (providerId, credential) => env.USER.getByName(userName).updateProviderCredential(providerId, credential),
+          remove: async (providerId) => {
+            await env.USER.getByName(userName).removeProvider(providerId);
+          },
+        }),
+      });
       this.#models = models;
       const tracer = createTracer(env, (work) => ctx.waitUntil(work), () => ({ kind: "bot", id: this.#profile().id, name: this.#profile().name }));
       models.setProvider(claudeProvider({ session: () => ({ send: claudeTransport(env, this.#profile().id), id: this.#profile().id }), token: claudeToken(env), recordTurn: tracer.recordTurn }, () => this.#profile().effort));

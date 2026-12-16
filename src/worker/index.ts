@@ -243,6 +243,16 @@ app.post("/api/providers/custom", requireApp, doc({ id: "addCustomProvider", tag
   }
 });
 
+app.post("/api/providers/:id/device", requireApp, doc({ id: "startProviderDeviceLogin", tag: "Providers", summary: "Start device-code OAuth sign-in for a subscription provider", returns: "userCode, verificationUrl, intervalSeconds" }), async (c) => {
+  try {
+    return c.json(await user(c.env).startProviderDeviceLogin(c.req.param("id")));
+  } catch (error) {
+    return c.json({ error: errorText(error) }, 400);
+  }
+});
+
+app.post("/api/providers/:id/device/poll", requireApp, doc({ id: "pollProviderDeviceLogin", tag: "Providers", summary: "Poll device-code OAuth sign-in status", returns: "status: pending, complete, expired or error" }), async (c) => c.json(await user(c.env).pollProviderDeviceLogin(c.req.param("id"))));
+
 app.delete("/api/providers/:id", requireApp, doc({ id: "removeProvider", tag: "Providers", summary: "Clear a built-in provider key or remove a custom provider" }), async (c) => {
   await user(c.env).removeProvider(c.req.param("id"));
   return c.body(null, 204);

@@ -1,19 +1,23 @@
-import { type Api, type ApiKeyCredential, type Credential, type CredentialInfo, type CredentialStore, type Model } from "@earendil-works/pi-ai";
+import { type Api, type Credential, type CredentialInfo, type CredentialStore, type Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createModels, createProvider, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { mistralProvider } from "@earendil-works/pi-ai/providers/mistral";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import { claudeProviderId } from "./claude";
 import { modelLabels, models as claudeModels } from "./env";
 
 export const builtinProviderIds = [
+  "openai-codex",
+  "github-copilot",
   "cloudflare-workers-ai",
   "google",
   "anthropic",
@@ -30,20 +34,23 @@ export type BuiltinProviderId = (typeof builtinProviderIds)[number];
 interface BuiltinSpec {
   id: BuiltinProviderId;
   name: string;
+  authType: "api_key" | "oauth";
   needsAccountId: boolean;
   create: () => Provider;
 }
 
 const builtinSpecs: readonly BuiltinSpec[] = [
-  { id: "cloudflare-workers-ai", name: "Cloudflare Workers AI", needsAccountId: true, create: cloudflareWorkersAIProvider },
-  { id: "google", name: "Google Gemini", needsAccountId: false, create: googleProvider },
-  { id: "anthropic", name: "Anthropic", needsAccountId: false, create: () => anthropicProvider() },
-  { id: "openai", name: "OpenAI", needsAccountId: false, create: openaiProvider },
-  { id: "openrouter", name: "OpenRouter", needsAccountId: false, create: openrouterProvider },
-  { id: "xai", name: "xAI", needsAccountId: false, create: xaiProvider },
-  { id: "deepseek", name: "DeepSeek", needsAccountId: false, create: deepseekProvider },
-  { id: "groq", name: "Groq", needsAccountId: false, create: groqProvider },
-  { id: "mistral", name: "Mistral", needsAccountId: false, create: mistralProvider },
+  { id: "openai-codex", name: "ChatGPT Plus / Pro", authType: "oauth", needsAccountId: false, create: openaiCodexProvider },
+  { id: "github-copilot", name: "GitHub Copilot", authType: "oauth", needsAccountId: false, create: githubCopilotProvider },
+  { id: "cloudflare-workers-ai", name: "Cloudflare Workers AI", authType: "api_key", needsAccountId: true, create: cloudflareWorkersAIProvider },
+  { id: "google", name: "Google Gemini", authType: "api_key", needsAccountId: false, create: googleProvider },
+  { id: "anthropic", name: "Anthropic", authType: "api_key", needsAccountId: false, create: () => anthropicProvider() },
+  { id: "openai", name: "OpenAI", authType: "api_key", needsAccountId: false, create: openaiProvider },
+  { id: "openrouter", name: "OpenRouter", authType: "api_key", needsAccountId: false, create: openrouterProvider },
+  { id: "xai", name: "xAI", authType: "api_key", needsAccountId: false, create: xaiProvider },
+  { id: "deepseek", name: "DeepSeek", authType: "api_key", needsAccountId: false, create: deepseekProvider },
+  { id: "groq", name: "Groq", authType: "api_key", needsAccountId: false, create: groqProvider },
+  { id: "mistral", name: "Mistral", authType: "api_key", needsAccountId: false, create: mistralProvider },
 ];
 
 const builtinById = new Map<string, BuiltinSpec>(builtinSpecs.map((spec) => [spec.id, spec]));
@@ -68,7 +75,15 @@ export interface StoredCustomProvider {
   updatedAt: number;
 }
 
-export type StoredProvider = StoredBuiltinProvider | StoredCustomProvider;
+export interface StoredOAuthProvider {
+  id: BuiltinProviderId;
+  kind: "oauth";
+  iv: string;
+  data: string;
+  updatedAt: number;
+}
+
+export type StoredProvider = StoredBuiltinProvider | StoredOAuthProvider | StoredCustomProvider;
 
 export interface CustomProviderSpec {
   id: string;
@@ -86,6 +101,7 @@ export interface ModelOption {
 export interface ProviderSummary {
   id: string;
   kind: "builtin" | "custom";
+  authType: "api_key" | "oauth";
   name: string;
   configured: boolean;
   needsAccountId: boolean;
@@ -179,6 +195,7 @@ export function providerSummaries(stored: readonly StoredProvider[]): ProviderSu
     return {
       id: spec.id,
       kind: "builtin",
+      authType: spec.authType,
       name: spec.name,
       configured: saved !== undefined,
       needsAccountId: spec.needsAccountId,
@@ -193,6 +210,7 @@ export function providerSummaries(stored: readonly StoredProvider[]): ProviderSu
     .map((item) => ({
       id: item.id,
       kind: "custom",
+      authType: "api_key",
       name: item.name,
       configured: true,
       needsAccountId: false,
@@ -208,7 +226,7 @@ export function availableModels(stored: readonly StoredProvider[]): ModelOption[
   const result: ModelOption[] = claudeModels.map((id) => ({ id, label: modelLabels[id] }));
   const catalog = builtinCatalog();
   for (const item of stored) {
-    if (item.kind === "builtin") {
+    if (item.kind === "builtin" || item.kind === "oauth") {
       const spec = builtinById.get(item.id);
       if (spec === undefined) continue;
       for (const model of catalog.get(item.id) ?? []) {
@@ -230,17 +248,26 @@ export function parseModelRef(model: string): { provider: string; modelId: strin
   return { provider: model.slice(0, slash), modelId: model.slice(slash + 1) };
 }
 
-export function userCredentialStore(readCredential: (providerId: string) => Promise<ApiKeyCredential | null>): CredentialStore {
+export function userCredentialStore(store: {
+  read: (providerId: string) => Promise<Credential | null>;
+  write: (providerId: string, credential: Credential) => Promise<void>;
+  remove: (providerId: string) => Promise<void>;
+}): CredentialStore {
   return {
     async read(providerId: string): Promise<Credential | undefined> {
-      return (await readCredential(providerId)) ?? undefined;
+      return (await store.read(providerId)) ?? undefined;
     },
     async list(): Promise<readonly CredentialInfo[]> {
       return [];
     },
-    async modify(_providerId: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>): Promise<Credential | undefined> {
-      return fn(undefined);
+    async modify(providerId: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>): Promise<Credential | undefined> {
+      const current = (await store.read(providerId)) ?? undefined;
+      const next = await fn(current);
+      if (next !== undefined) await store.write(providerId, next);
+      return next ?? current;
     },
-    async delete(): Promise<void> {},
+    async delete(providerId: string): Promise<void> {
+      await store.remove(providerId);
+    },
   };
 }
