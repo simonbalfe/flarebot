@@ -1,5 +1,5 @@
-import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 import { macName } from "./env";
 import type { MacAction } from "./mac";
 import type { BotStore } from "./tools";
@@ -23,35 +23,35 @@ export function macTools(env: Env, store: Pick<BotStore, "profile" | "macAccess"
     defineTool({
       name: "mac_run",
       description: "Run a shell command on the user's Mac after they approve it. cwd must be inside an allowed folder and defaults to the first one. Times out after 120 seconds.",
-      parameters: Type.Object({ command: Type.String(), cwd: Type.Optional(Type.String()) }),
+      parameters: obj({ command: str(), cwd: opt(str()) }),
       replay: "unsafe",
       execute: ({ command, cwd }) => ask({ type: "run", command, cwd: cwd ?? null }),
     }),
     defineTool({
       name: "mac_read",
       description: "Read a text file on the user's Mac, inside an allowed folder, after they approve it.",
-      parameters: Type.Object({ path: Type.String() }),
+      parameters: obj({ path: str() }),
       replay: "unsafe",
       execute: ({ path }) => ask({ type: "read", path }),
     }),
     defineTool({
       name: "mac_write",
       description: "Create or replace a text file on the user's Mac, inside an allowed folder, after they approve it.",
-      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+      parameters: obj({ path: str(), content: str() }),
       replay: "unsafe",
       execute: ({ path, content }) => ask({ type: "write", path, content }),
     }),
     defineTool({
       name: "mac_list",
       description: "List a folder on the user's Mac, inside an allowed folder, after they approve it. With no path, list the allowed folders.",
-      parameters: Type.Object({ path: Type.Optional(Type.String()) }),
+      parameters: obj({ path: opt(str()) }),
       replay: "unsafe",
       execute: ({ path }) => ask({ type: "list", path: path ?? "" }),
     }),
     defineTool({
       name: "mac_open",
       description: "Open an http(s) URL in the Mac's default browser, or a file or folder inside an allowed folder, after the user approves it.",
-      parameters: Type.Object({ target: Type.String() }),
+      parameters: obj({ target: str() }),
       replay: "unsafe",
       execute: ({ target }) => ask({ type: "open", target }),
     }),

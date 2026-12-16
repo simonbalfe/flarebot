@@ -253,6 +253,9 @@ export class User extends DurableObject<Env> {
     const result = await authorizeMcp(this.#serverProvider(server, (url) => { target = url; }, pendingKey(id)), this.#flowOptions(server));
     if (result === "AUTHORIZED") {
       this.#promoteServer(id);
+      const { [id]: _done, ...rest } = this.#oauthRequests();
+      this.ctx.storage.kv.put("oauthRequests", rest);
+      if (request !== null) await this.env.BOT.getByName(request.botId).connectionDone(request.requestId);
       return `${origin}/`;
     }
     if (target === undefined) throw new Error(`${server.name} did not ask for a sign-in`);
@@ -415,6 +418,9 @@ export class User extends DurableObject<Env> {
     if (isBuiltInServer(id)) return;
     this.ctx.storage.kv.put("mcpServers", this.#storedMcpServers().filter((server) => server.id !== id));
     this.ctx.storage.kv.delete(`oauth:${id}`);
+    this.ctx.storage.kv.delete(pendingKey(id));
+    const { [id]: _removed, ...rest } = this.#oauthRequests();
+    this.ctx.storage.kv.put("oauthRequests", rest);
     await Promise.allSettled(this.#bots().map((bot) => this.env.BOT.getByName(bot.id).disableMcpServer(id)));
   }
 

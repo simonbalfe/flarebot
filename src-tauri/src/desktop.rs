@@ -13,9 +13,15 @@ const APP_URL: &str = match option_env!("FLAREBOT_APP_URL") {
 struct Daemon(Mutex<Option<Child>>);
 
 fn bun_path() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".bun/bin/bun"))
-        .filter(|path| path.exists())
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".bun/bin/bun"));
+    }
+    candidates.push(PathBuf::from("/opt/homebrew/bin/bun"));
+    candidates.push(PathBuf::from("/usr/local/bin/bun"));
+    candidates
+        .into_iter()
+        .find(|path| path.exists())
         .unwrap_or_else(|| PathBuf::from("bun"))
 }
 
@@ -35,6 +41,9 @@ fn start_daemon(script: PathBuf) -> Option<Child> {
 }
 
 fn stop_daemon(mut child: Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     let _ = Command::new("kill").arg(child.id().to_string()).status();
     let _ = child.wait();
 }

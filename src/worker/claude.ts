@@ -63,6 +63,22 @@ function withoutToken(body: string): string {
   return JSON.stringify(turn);
 }
 
+async function readFirstPayload(reader: ReadableStreamDefaultReader<Uint8Array>, timeoutMs: number): Promise<Uint8Array | "timeout" | "failed" | "empty" | "failure"> {
+  const deadline = Date.now() + timeoutMs;
+  const decoder = new TextDecoder();
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return "timeout";
+    const chunk = await readWithin(reader, remaining).catch(() => "failed" as const);
+    if (chunk === "timeout" || chunk === "failed") return chunk;
+    if (chunk.done) return "empty";
+    const text = decoder.decode(chunk.value).trim();
+    if (text === "") continue;
+    if (startsWithFailure(chunk.value)) return "failure";
+    return chunk.value;
+  }
+}
+
 async function macTurn(env: Env, init: RequestInit): Promise<Response | null> {
   if (typeof init.body !== "string") return null;
   let stream: ReadableStream<Uint8Array> | null;
@@ -74,19 +90,29 @@ async function macTurn(env: Env, init: RequestInit): Promise<Response | null> {
   }
   if (stream === null) return null;
   const reader = stream.getReader();
+  const onAbort = () => void reader.cancel().catch(() => undefined);
   if (init.signal?.aborted) {
-    void reader.cancel();
+    onAbort();
     init.signal.throwIfAborted();
   }
-  init.signal?.addEventListener("abort", () => void reader.cancel(), { once: true });
-  const first = await readWithin(reader, firstChunkTimeoutMs).catch(() => "failed" as const);
-  init.signal?.throwIfAborted();
-  if (first === "timeout" || first === "failed" || first.done || startsWithFailure(first.value)) {
-    void reader.cancel().catch(() => undefined);
-    console.error(JSON.stringify({ event: "mac_turn_fell_back", reason: typeof first === "string" ? first : first.done ? "empty" : "failure" }));
+  init.signal?.addEventListener("abort", onAbort, { once: true });
+  let first: Uint8Array | "timeout" | "failed" | "empty" | "failure";
+  try {
+    first = await readFirstPayload(reader, firstChunkTimeoutMs);
+    init.signal?.throwIfAborted();
+  } catch (error) {
+    init.signal?.removeEventListener("abort", onAbort);
+    onAbort();
+    throw error;
+  }
+  if (typeof first === "string") {
+    init.signal?.removeEventListener("abort", onAbort);
+    onAbort();
+    console.error(JSON.stringify({ event: "mac_turn_fell_back", reason: first }));
     return null;
   }
-  let head: Uint8Array | undefined = first.value;
+  let head: Uint8Array | undefined = first;
+  const cleanup = () => init.signal?.removeEventListener("abort", onAbort);
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (head !== undefined) {
@@ -95,10 +121,15 @@ async function macTurn(env: Env, init: RequestInit): Promise<Response | null> {
         return;
       }
       const chunk = await reader.read();
-      if (chunk.done) controller.close();
-      else controller.enqueue(chunk.value);
+      if (chunk.done) {
+        cleanup();
+        controller.close();
+      } else controller.enqueue(chunk.value);
     },
-    cancel: (reason) => reader.cancel(reason),
+    cancel: (reason) => {
+      cleanup();
+      return reader.cancel(reason);
+    },
   });
   return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
 }
@@ -175,7 +206,12 @@ async function* turnEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Tur
     while (true) {
       const chunk = await readWithin(reader, idleTimeoutMs);
       if (chunk === "timeout") throw new ModelTurnError(`The model turn went quiet for ${idleTimeoutMs / 1000} seconds (timeout)`, undefined);
-      if (chunk.done) return;
+      if (chunk.done) {
+        buffer += decoder.decode();
+        const tail = buffer.trim();
+        if (tail) yield parseTurnEvent(tail);
+        return;
+      }
       buffer += decoder.decode(chunk.value, { stream: true });
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {

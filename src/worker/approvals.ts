@@ -70,6 +70,7 @@ export type GateInput = {
   grantKey: string;
   ruleKey: string | null;
   secret?: string;
+  required?: boolean;
   origin: ConversationId;
 };
 

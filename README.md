@@ -34,6 +34,7 @@ Inspired by the UX of [Grok Bot](https://docs.x.ai/grok-bot/overview).
 | Secure Form: a masked card for passwords and keys, kept encrypted in the vault and typed or passed to commands without the model seeing them | Built, not yet run by a Bot |
 | Skills and CLIs that each Bot creates and downloads for itself | Built, not yet run by a Bot |
 | Routines: schedules a Bot sets up from chat, in any timezone, with run now, pause, the last 20 runs and a private webhook per routine | Built, schedule maths and routes tested locally, not yet run by a Bot |
+| Mini apps: small JavaScript programs a Bot writes or you add through the API, each run as a Durable Object Facet with its own SQLite database, no network unless hosts are approved, and stop and delete | Built, API and lifecycle tested locally, not yet run by a Bot |
 | Dry run | Planned |
 | Remote MCP servers, added once and switched on per Bot, with the codemode gateway built in and signed in over OAuth | Built. OAuth sign-in to codemode not yet tested end to end |
 | One shared pool of CLIs and Agent Skills in Artifacts, ticked per Bot | Built, add, tick and remove tested locally |
@@ -104,6 +105,7 @@ Read [Cookie import](docs/architecture.md#cookie-import) before importing. Every
 | [Roadmap](docs/roadmap.md) | What's next, costs, open decisions |
 | [Grok Bot UX](docs/research/grok-bot-ux.md) | The experience flarebot is based on |
 | [How Grok Bot works](docs/research/how-grok-bot-works.md) | Grok Bot's internals, from docs and captured traffic |
+| [Agent coordination](docs/research/agent-coordination.md) | beads, Agent Mail and DeltaDB, and what to take from them |
 | [Architecture diagram](docs/architecture.html) | The system, with CDP browser control and one tab per Bot marked as new |
 | [Target diagram](docs/overview.html) | The planned system, including parts not built yet |
 | [UI mock](docs/research/ui-mock.html) | The planned features, in an earlier visual style |

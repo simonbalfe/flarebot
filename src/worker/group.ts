@@ -83,7 +83,10 @@ export class Group extends DurableObject<Env> {
     const hops = (this.ctx.storage.kv.get<number>("hops") ?? 0) + 1;
     this.ctx.storage.kv.put("hops", hops);
     this.#insert(botId, text);
-    if (hops > maxGroupHops) return;
+    if (hops > maxGroupHops) {
+      await this.#updatePreview();
+      return;
+    }
     const bots = await this.#members();
     const others = bots.filter((bot) => bot.id !== botId);
     const sender = bots.find((bot) => bot.id === botId)?.name ?? "A Bot";
@@ -161,6 +164,11 @@ export class Group extends DurableObject<Env> {
       console.error(String(result.reason));
       this.#insert(systemSender, `Couldn't reach ${targets[index]?.name ?? "a Bot"}`);
     });
+    await this.#updatePreview();
+  }
+
+  async #updatePreview(): Promise<void> {
+    const profile = this.#profile();
     const last = this.ctx.storage.sql.exec<Pick<MessageRow, "text" | "at">>("SELECT text, at FROM messages ORDER BY rowid DESC LIMIT 1").toArray()[0];
     if (last !== undefined) {
       await this.env.USER.getByName(userName).updateGroup(profile.id, { last: last.text.replaceAll("**", "").replace(/\s+/g, " ").slice(0, 160), lastAt: last.at });

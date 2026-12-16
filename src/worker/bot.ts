@@ -8,8 +8,9 @@ import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import { claudeProvider, claudeProviderId, claudeToken, claudeTransport } from "./claude";
 import { claudeModelId, defaultEffort, type Effort, userName } from "./env";
-import { botAuthor, createFiles, type Files, localSave, scanLocalSkills, sendToComputer } from "./files";
+import { botAuthor, createFiles, ensureLocalClone, type Files, localSave, scanLocalSkills, sendToComputer } from "./files";
 import { createTracer } from "./langfuse";
+import { MiniApps, type MiniAppResult, type MiniAppSummary } from "./mini-apps";
 import { type CliSummary, type OwnSkill, ownSkillsDir, type PoolKind, type SkillSummary } from "./pool";
 import type { PoolResult } from "./user";
 import { catalog, searchCatalog } from "./catalog";
@@ -169,6 +170,7 @@ export type SecretAsk = { kind: "ready" } | { kind: "pending" } | { kind: "error
 export class Bot extends DurableObject<Env> {
   #harness!: Harness;
   #files: Files;
+  #miniApps: MiniApps;
   #root!: Conversation;
   #wasActive = false;
   #groupConversations = new Map<string, Promise<Conversation>>();
@@ -192,6 +194,7 @@ export class Bot extends DurableObject<Env> {
       if (!mailboxColumns.includes(column)) ctx.storage.sql.exec(`ALTER TABLE flarebot_mailbox ADD COLUMN ${column} TEXT`);
     }
     this.#files = createFiles(ctx, env, "BOT", () => this.#allowedRepos());
+    this.#miniApps = new MiniApps(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       const fallback = Date.now() + heartbeatMs;
       const alarm = await ctx.storage.getAlarm();
@@ -236,6 +239,13 @@ export class Bot extends DurableObject<Env> {
           askConnection: (input) => this.#askConnection(input),
           findApps: (query) => this.#findApps(query),
           revealSecret: (name) => this.env.USER.getByName(userName).revealSecret(name, this.#profile().id),
+          miniApps: {
+            list: () => this.miniApps(),
+            validate: (name, code, hosts) => this.#miniApps.validate(name, code, hosts),
+            save: (name, code, hosts) => this.saveMiniApp(name, code, hosts),
+            call: (name, request) => this.callMiniApp(name, request),
+            remove: (name) => this.removeMiniApp(name),
+          },
           routines: {
             list: () => this.routines(),
             create: (input) => this.createRoutine(input),
@@ -256,7 +266,7 @@ export class Bot extends DurableObject<Env> {
           registry,
           identity: { attribution: { name: "flarebot", url: "https://example.com" } },
           onWake: (wake) => void this.#onWake(wake).catch(() => ctx.abort("Alarm write failed")),
-          onReport: (error, info) => console.error(JSON.stringify({ event: "agent_report", ...info, error: String(error) })),
+          onReport: (report) => console.error(JSON.stringify({ event: "agent_report", ...report, error: String(report.error) })),
         },
         context,
       );
@@ -278,6 +288,26 @@ export class Bot extends DurableObject<Env> {
     this.#queueReplySettle();
     this.#queueDrain();
     this.#queueRoutines();
+  }
+
+  miniApps(): MiniAppSummary[] {
+    return this.#miniApps.list();
+  }
+
+  saveMiniApp(name: string, code: string, hosts: string[]): Promise<MiniAppResult> {
+    return this.#miniApps.save(name, code, hosts);
+  }
+
+  stopMiniApp(name: string): boolean {
+    return this.#miniApps.stop(name);
+  }
+
+  removeMiniApp(name: string): boolean {
+    return this.#miniApps.remove(name);
+  }
+
+  callMiniApp(name: string, request: Request): Promise<Response | null> {
+    return this.#miniApps.call(name, request);
   }
 
   routines(): RoutineSummary[] {
@@ -428,7 +458,7 @@ export class Bot extends DurableObject<Env> {
     if (server.auth === "oauth" && !server.hasToken) {
       const existing = this.#connectionRequests().find((request) => request.serverId === server.id);
       if (existing !== undefined) return { kind: "pending", name: server.name };
-      const origin = this.#storedThreads().some((thread) => thread.conversationId === input.origin && !thread.closed) ? input.origin : this.#root.id;
+      const origin = this.#validOrigin(input.origin);
       const request: ConnectionRequest = { id: crypto.randomUUID(), serverId: server.id, name: server.name, reason: input.reason, origin, createdAt: Date.now() };
       this.ctx.storage.kv.put("connectionRequests", [...this.#connectionRequests(), request].slice(-maxPendingApprovals));
       this.#logAction("connection", server.name, "asked");
@@ -482,10 +512,10 @@ export class Bot extends DurableObject<Env> {
       this.ctx.storage.kv.put("grants", this.#grants().filter((key) => key !== input.grantKey));
       return "allowed";
     }
-    if (input.kind !== "secret" && (!this.#askFirst() || (input.ruleKey !== null && this.alwaysAllow().includes(input.ruleKey)))) return "allowed";
+    if (input.kind !== "secret" && input.required !== true && (!this.#askFirst() || (input.ruleKey !== null && this.alwaysAllow().includes(input.ruleKey)))) return "allowed";
     const existing = this.#approvals().find((approval) => approval.grantKey === input.grantKey);
     if (existing !== undefined) return "pending";
-    const origin = this.#storedThreads().some((thread) => thread.conversationId === input.origin && !thread.closed) ? input.origin : this.#root.id;
+    const origin = this.#validOrigin(input.origin);
     const approval: PendingApproval = { id: crypto.randomUUID(), kind: input.kind, title: input.title, detail: input.detail, origin, createdAt: Date.now(), grantKey: input.grantKey, ruleKey: input.ruleKey, secret: input.secret ?? null };
     this.ctx.storage.kv.put("approvals", [...this.#approvals(), approval].slice(-maxPendingApprovals));
     this.#logAction(input.kind, input.title, "asked");
@@ -503,7 +533,7 @@ export class Bot extends DurableObject<Env> {
       return gated === "allowed" ? { kind: "ready" } : { kind: "pending" };
     }
     if (this.#secretRequests().some((request) => request.name === input.name)) return { kind: "pending" };
-    const origin = this.#storedThreads().some((thread) => thread.conversationId === input.origin && !thread.closed) ? input.origin : this.#root.id;
+    const origin = this.#validOrigin(input.origin);
     const request: SecretRequest = { id: crypto.randomUUID(), name: input.name, purpose: input.purpose, site: input.site, origin, createdAt: Date.now() };
     this.ctx.storage.kv.put("secretRequests", [...this.#secretRequests(), request].slice(-maxPendingApprovals));
     this.#logAction("secret", `${input.name} for ${input.site}`, "asked");
@@ -517,7 +547,19 @@ export class Bot extends DurableObject<Env> {
     await this.#report(false);
   }
 
+  #validOrigin(origin: ConversationId): ConversationId {
+    if (this.#storedThreads().some((thread) => thread.conversationId === origin && !thread.closed)) return origin;
+    if (Object.values(this.#conversationIds()).includes(origin)) return origin;
+    return this.#root.id;
+  }
+
   async #continueIn(origin: ConversationId, text: string): Promise<void> {
+    const groupId = Object.entries(this.#conversationIds()).find(([, id]) => id === origin)?.[0];
+    if (groupId !== undefined) {
+      await this.#submitToGroup(groupId, text, "followUp", crypto.randomUUID());
+      await this.#report(true);
+      return;
+    }
     const thread = this.#storedThreads().find((candidate) => candidate.conversationId === origin && !candidate.closed);
     const conversation = thread === undefined ? this.#root : await this.#threadConversation(thread);
     this.ctx.storage.kv.put("botHops", 0);
@@ -614,6 +656,7 @@ export class Bot extends DurableObject<Env> {
   }
 
   enqueue(envelope: Envelope): void {
+    if (this.ctx.storage.kv.get("profile") === undefined) throw new Error("Bot not found");
     const now = Date.now();
     this.ctx.storage.sql.exec(
       "INSERT OR IGNORE INTO flarebot_mailbox (id, sender_id, text, hops, reply_to, group_id, thread_id, reply_thread_id, status, attempts, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)",
@@ -691,13 +734,15 @@ export class Bot extends DurableObject<Env> {
   }
 
   async ownSkills(): Promise<OwnSkill[]> {
+    await ensureLocalClone(this.#files, this.env, this.#profile(), this.#workspace());
     const skills = await scanLocalSkills(this.#files, ownSkillsDir(this.#profile().id));
     this.ctx.storage.kv.put("ownSkills", skills);
     return skills;
   }
 
   async publishOwnSkill(name: string): Promise<PoolResult> {
-    if (!this.#ownSkills().some((skill) => skill.name === name)) return { ok: false, error: `No skill named ${name} in this Bot's folder` };
+    const skills = await this.ownSkills();
+    if (!skills.some((skill) => skill.name === name)) return { ok: false, error: `No skill named ${name} in this Bot's folder` };
     const synced = await sendToComputer(this.#files, this.env, this.#profile(), this.#workspace());
     if (!synced.ok) return { ok: false, error: synced.error };
     const user = this.env.USER.getByName(userName);
@@ -765,7 +810,6 @@ export class Bot extends DurableObject<Env> {
   }
 
   async clearMain(): Promise<void> {
-    this.ctx.storage.kv.delete("replyTo");
     this.ctx.storage.kv.delete("lastSubmission");
     this.ctx.storage.kv.delete("takeover");
     this.ctx.storage.kv.put("botHops", 0);
@@ -784,9 +828,13 @@ export class Bot extends DurableObject<Env> {
   }
 
   async destroy(): Promise<void> {
+    this.#miniApps.removeAll();
     await this.#root.abort(context).catch(() => undefined);
     for (const thread of this.#storedThreads().filter((candidate) => !candidate.closed)) {
       await (await this.#threadConversation(thread)).abort(context).catch(() => undefined);
+    }
+    for (const groupId of Object.keys(this.#conversationIds())) {
+      await (await this.#groupConversation(groupId)).abort(context).catch(() => undefined);
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -835,16 +883,16 @@ export class Bot extends DurableObject<Env> {
 
   async #viewOf(conversation: Conversation, lastId: SubmissionId | undefined): Promise<BotView> {
     const last = lastId === undefined ? undefined : await this.#harness.submission(lastId, context);
-    const state = await conversation.viewState(context);
+    const watch = await conversation.watch(context);
     try {
       return {
-        ...toTranscriptView(state.value, await last?.status(context)),
+        ...toTranscriptView(watch.value, await last?.status(context)),
         profile: this.#profile(),
         memory: this.#memory(),
         takeover: this.ctx.storage.kv.get<Takeover>("takeover") ?? null,
         mailbox: this.#mailboxCounts(),
         workspace: this.#workspace(),
-        mcpServers: this.#mcpServers(),
+        mcpServers: await this.#liveMcpServers(),
         clis: this.#ticked("clis"),
         skills: this.#ticked("skills"),
         macAccess: this.#macAccess(),
@@ -861,7 +909,7 @@ export class Bot extends DurableObject<Env> {
         actions: this.actions(),
       };
     } finally {
-      state.dispose();
+      await watch.stop();
     }
   }
 
@@ -879,6 +927,14 @@ export class Bot extends DurableObject<Env> {
 
   #mcpServers(): McpServerSummary[] {
     return this.ctx.storage.kv.get<McpServerSummary[]>("mcpServers") ?? [serverSummary(codemodeServer(this.env))];
+  }
+
+  async #liveMcpServers(): Promise<McpServerSummary[]> {
+    const enabled = this.#mcpServers();
+    if (enabled.length === 0) return [];
+    const available = await this.env.USER.getByName(userName).mcpServers();
+    const byId = new Map(available.map((server) => [server.id, server]));
+    return enabled.map((server) => byId.get(server.id) ?? server);
   }
 
   #workspace(): Workspace {
@@ -992,7 +1048,12 @@ export class Bot extends DurableObject<Env> {
         await this.env.BOT.getByName(row.target_id).enqueue(envelopeSchema.parse(JSON.parse(row.envelope)));
         this.ctx.storage.sql.exec("DELETE FROM flarebot_outbox WHERE id = ?", row.id);
       } catch (error) {
-        this.#outboxFailed(row, errorMessage(error));
+        const message = errorMessage(error);
+        if (message.includes("Bot not found")) {
+          this.ctx.storage.sql.exec("DELETE FROM flarebot_outbox WHERE id = ?", row.id);
+          continue;
+        }
+        this.#outboxFailed(row, message);
       }
     }
   }
@@ -1183,10 +1244,14 @@ export class Bot extends DurableObject<Env> {
       settled.set(reply.groupId, { replies: [...(settled.get(reply.groupId)?.replies ?? []), reply], last: status });
     }
     for (const [groupId, { replies, last }] of settled) {
-      const text = await this.#groupAnswer(groupId, last);
-      if (text !== null) {
-        await this.env.GROUP.getByName(groupId).post(this.#profile().id, text);
-        await this.#pushGroupNotice(groupId, text);
+      try {
+        const text = await this.#groupAnswer(groupId, last);
+        if (text !== null) {
+          await this.env.GROUP.getByName(groupId).post(this.#profile().id, text);
+          await this.#pushGroupNotice(groupId, text);
+        }
+      } catch (error) {
+        console.error(JSON.stringify({ event: "group_reply_failed", groupId, error: errorMessage(error) }));
       }
       const finished = replies.map((reply) => reply.submissionId);
       this.ctx.storage.kv.put("pendingGroupReplies", this.#pendingGroupReplies().filter((pending) => !finished.includes(pending.submissionId)));
@@ -1200,14 +1265,14 @@ export class Bot extends DurableObject<Env> {
   }
 
   async #answerOf(conversation: Conversation, last: SubmissionRecord): Promise<string> {
-    const state = await conversation.viewState(context);
+    const watch = await conversation.watch(context);
     try {
-      const view = toTranscriptView(state.value, last);
+      const view = toTranscriptView(watch.value, last);
       const answer = view.items.findLast((item) => item.kind === "assistant");
       if (last.status === "unanswered") return view.error ?? unfinishedMessage;
       return answer?.kind === "assistant" ? answer.text : unfinishedMessage;
     } finally {
-      state.dispose();
+      await watch.stop();
     }
   }
 

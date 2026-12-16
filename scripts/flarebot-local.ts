@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watchFile, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watchFile, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -61,6 +61,7 @@ const blockedCommand = /(^|[\s;&|(])sudo\b/;
 const unlinkedReasons = ["Unpaired", "Linked again"];
 const homeDir = join(homedir(), ".flarebot-local");
 const modelServerDir = join(homeDir, "model-server");
+const installMarkerPath = join(modelServerDir, ".installed");
 const modelServerFiles = ["server.ts", "package.json", "package-lock.json"];
 const modelServerPort = 48789;
 const modelServerStartMs = 30_000;
@@ -68,10 +69,14 @@ const modelServerRestartMs = 5_000;
 const installTimeoutMs = 600_000;
 const claudeCheckMs = 60_000;
 const claudeStatusTimeoutMs = 15_000;
+const fetchTimeoutMs = 15_000;
+const pingIntervalMs = 25_000;
+const pongTimeoutMs = 10_000;
 const healthTimeoutMs = 2_000;
 const healthPollMs = 500;
 const turnChunkChars = 200_000;
 const modelServerSecrets = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+const binDirs = [join(homedir(), ".local", "bin"), join(homedir(), ".bun", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 
 const usage = `Usage:
   flarebot-local run [--url <app url>]
@@ -85,6 +90,11 @@ const usage = `Usage:
 const { positionals, values } = parseArgs({ allowPositionals: true, options: { url: { type: "string" } } });
 
 let activeSocket: WebSocket | null = null;
+let modelServerChild: ChildProcess | null = null;
+let modelServerRestarting = false;
+let modelServerSync: Promise<void> | null = null;
+let lastClaudeReady = false;
+let helloGeneration = 0;
 const modelTurns = new Map<string, AbortController>();
 
 const [command, argument] = positionals;
@@ -175,10 +185,30 @@ async function runDaemon(): Promise<void> {
   config = await ensureLinked(config);
   watchFile(configPath, { interval: configWatchMs }, () => void sendHello(loadConfig()));
   setInterval(() => void sendHello(loadConfig()), claudeCheckMs);
+  process.on("exit", () => {
+    modelServerRestarting = true;
+    modelServerChild?.kill();
+  });
   process.on("SIGTERM", () => process.exit(0));
   process.on("SIGINT", () => process.exit(0));
   void startModelServer(config);
   connect(config, 0);
+}
+
+function cleanEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
+  const existingPath = process.env.PATH ? process.env.PATH.split(":") : [];
+  const mergedPath = [...new Set([...binDirs, ...existingPath])].join(":");
+  const env: Record<string, string | undefined> = { ...process.env, PATH: mergedPath, ...extra };
+  for (const name of modelServerSecrets) delete env[name];
+  return env;
+}
+
+function findBinary(name: string): string {
+  for (const dir of binDirs) {
+    const candidate = join(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return name;
 }
 
 async function modelServerHealthy(): Promise<boolean> {
@@ -192,41 +222,69 @@ async function modelServerHealthy(): Promise<boolean> {
 
 async function claudeReady(): Promise<boolean> {
   if (!(await modelServerHealthy())) return false;
-  const status = await runProcess("/bin/zsh", ["-l", "-c", "claude auth status"], undefined, claudeStatusTimeoutMs);
-  return status.ok && /"loggedIn":\s*true/.test(status.output);
+  const status = await runProcess(findBinary("claude"), ["auth", "status"], undefined, claudeStatusTimeoutMs, cleanEnv());
+  return status.ok && succeeded(status) && /"loggedIn":\s*true/.test(status.output);
 }
 
 function succeeded(result: MacResult): boolean {
   return result.ok && result.output.startsWith("exit code: 0");
 }
 
-async function installModelServer(appUrl: string): Promise<void> {
+async function installModelServer(appUrl: string): Promise<boolean> {
   mkdirSync(modelServerDir, { recursive: true });
-  let changed = !existsSync(join(modelServerDir, "node_modules"));
+  let depsChanged = !existsSync(join(modelServerDir, "node_modules")) || !existsSync(installMarkerPath);
+  let codeChanged = false;
   for (const file of modelServerFiles) {
-    const response = await fetch(`${appUrl}/mac/model-server/${file}`);
+    const response = await fetch(`${appUrl}/mac/model-server/${file}`, { signal: AbortSignal.timeout(fetchTimeoutMs) });
     if (!response.ok) throw new Error(`Could not download ${file}: HTTP ${response.status}`);
     const content = await response.text();
     const path = join(modelServerDir, file);
     if (existsSync(path) && readFileSync(path, "utf8") === content) continue;
     writeFileSync(path, content);
-    if (file !== "server.ts") changed = true;
+    codeChanged = true;
+    if (file !== "server.ts") depsChanged = true;
   }
-  if (!changed) return;
-  await notify("Installing the Claude relay for flarebot. This takes a minute.");
-  const install = await runProcess("/bin/zsh", ["-l", "-c", "npm ci --ignore-scripts --no-audit --no-fund"], modelServerDir, installTimeoutMs);
-  if (!succeeded(install)) throw new Error(install.ok ? install.output : install.error);
+  if (depsChanged) {
+    if (existsSync(installMarkerPath)) unlinkSync(installMarkerPath);
+    await notify("Installing the Claude relay for flarebot. This takes a minute.");
+    const install = await runProcess(findBinary("npm"), ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], modelServerDir, installTimeoutMs, cleanEnv());
+    if (!succeeded(install)) throw new Error(install.ok ? install.output : install.error);
+    writeFileSync(installMarkerPath, String(Date.now()));
+  }
+  return codeChanged || depsChanged;
 }
 
 function spawnModelServer(): void {
-  const env: Record<string, string | undefined> = { ...process.env, PORT: String(modelServerPort), HOST: "127.0.0.1", SESSIONS_DIR: join(homeDir, "sessions"), PI_CODING_AGENT_DIR: join(homeDir, "pi-agent") };
-  for (const name of modelServerSecrets) delete env[name];
-  const child = spawn("/bin/zsh", ["-l", "-c", "exec node --import tsx server.ts"], { cwd: modelServerDir, env, stdio: ["ignore", "inherit", "inherit"] });
-  process.on("exit", () => child.kill());
+  const env = cleanEnv({ PORT: String(modelServerPort), HOST: "127.0.0.1", SESSIONS_DIR: join(homeDir, "sessions"), PI_CODING_AGENT_DIR: join(homeDir, "pi-agent") });
+  const child = spawn(findBinary("node"), ["--import", "tsx", "server.ts"], { cwd: modelServerDir, env, stdio: ["ignore", "inherit", "inherit"] });
+  modelServerChild = child;
   child.on("exit", (code, signal) => {
+    if (modelServerChild === child) modelServerChild = null;
+    if (modelServerRestarting) return;
     console.log(`The Claude server stopped (${code ?? signal}). Restarting in ${modelServerRestartMs / 1000}s.`);
-    setTimeout(spawnModelServer, modelServerRestartMs);
+    setTimeout(() => {
+      if (!modelServerRestarting && modelServerChild === null) spawnModelServer();
+    }, modelServerRestartMs);
   });
+}
+
+async function stopModelServer(): Promise<void> {
+  const child = modelServerChild;
+  if (child === null) return;
+  modelServerRestarting = true;
+  modelServerChild = null;
+  await new Promise<void>((resolveStop) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolveStop();
+    }, 3_000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolveStop();
+    });
+    child.kill("SIGTERM");
+  });
+  modelServerRestarting = false;
 }
 
 async function waitForModelServer(): Promise<boolean> {
@@ -238,16 +296,23 @@ async function waitForModelServer(): Promise<boolean> {
   return false;
 }
 
-async function startModelServer(config: Config): Promise<void> {
-  try {
-    await installModelServer(config.url);
-    if (!(await modelServerHealthy())) spawnModelServer();
-    if (!(await waitForModelServer())) throw new Error(`The Claude server did not start on port ${modelServerPort}. Another program may be using it.`);
-    console.log("The Claude server is running.");
-    await sendHello(loadConfig());
-  } catch (error) {
-    console.log(`The Claude relay is unavailable: ${error instanceof Error ? error.message : String(error)}`);
-  }
+function startModelServer(config: Config): Promise<void> {
+  if (modelServerSync !== null) return modelServerSync;
+  modelServerSync = (async () => {
+    try {
+      const updated = await installModelServer(config.url);
+      if (updated && modelServerChild !== null) await stopModelServer();
+      if (!(await modelServerHealthy())) spawnModelServer();
+      if (!(await waitForModelServer())) throw new Error(`The Claude server did not start on port ${modelServerPort}. Another program may be using it.`);
+      console.log("The Claude server is running.");
+      await sendHello(loadConfig());
+    } catch (error) {
+      console.log(`The Claude relay is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      modelServerSync = null;
+    }
+  })();
+  return modelServerSync;
 }
 
 function splitTurnText(text: string): string[] {
@@ -281,6 +346,10 @@ async function relayModelTurn(socket: WebSocket, turn: ModelTurn): Promise<void>
       for (const part of splitTurnText(buffer.slice(0, end + 1))) send({ type: "model-chunk", id: turn.id, data: part });
       buffer = buffer.slice(end + 1);
     }
+    buffer += decoder.decode();
+    if (buffer !== "") {
+      for (const part of splitTurnText(buffer)) send({ type: "model-chunk", id: turn.id, data: part });
+    }
     send({ type: "model-end", id: turn.id });
   } catch (error) {
     if (!controller.signal.aborted) send({ type: "model-end", id: turn.id, error: error instanceof Error ? error.message : String(error) });
@@ -291,18 +360,32 @@ async function relayModelTurn(socket: WebSocket, turn: ModelTurn): Promise<void>
 
 function acquireLock(): boolean {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  if (existsSync(lockPath)) {
-    const pid = Number(readFileSync(lockPath, "utf8"));
-    if (Number.isInteger(pid) && pid !== process.pid && processAlive(pid)) return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      process.on("exit", () => {
+        try {
+          if (existsSync(lockPath) && readFileSync(lockPath, "utf8").trim() === String(process.pid)) unlinkSync(lockPath);
+        } catch {}
+      });
+      return true;
+    } catch {
+      try {
+        const pid = Number(readFileSync(lockPath, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && processAlive(pid)) return false;
+        unlinkSync(lockPath);
+      } catch {
+        return false;
+      }
+    }
   }
-  writeFileSync(lockPath, String(process.pid));
-  process.on("exit", () => {
-    if (existsSync(lockPath) && readFileSync(lockPath, "utf8") === String(process.pid)) unlinkSync(lockPath);
-  });
-  return true;
+  return false;
 }
 
 function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -354,7 +437,7 @@ async function ensureLinked(config: Config): Promise<Config> {
 
 async function tokenState(config: Config): Promise<"valid" | "rejected" | "unknown"> {
   try {
-    const response = await fetch(`${config.url}/api/mac/whoami`, { headers: { authorization: `Bearer ${config.token ?? ""}` } });
+    const response = await fetch(`${config.url}/api/mac/whoami`, { headers: { authorization: `Bearer ${config.token ?? ""}` }, signal: AbortSignal.timeout(fetchTimeoutMs) });
     if (response.status === 204) return "valid";
     return response.status === 401 ? "rejected" : "unknown";
   } catch {
@@ -363,7 +446,7 @@ async function tokenState(config: Config): Promise<"valid" | "rejected" | "unkno
 }
 
 async function link(config: Config): Promise<string | null> {
-  const response = await fetch(`${config.url}/api/mac/link`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: config.name }) });
+  const response = await fetch(`${config.url}/api/mac/link`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: config.name }), signal: AbortSignal.timeout(fetchTimeoutMs) });
   if (!response.ok) throw new Error(`Could not start connecting: HTTP ${response.status}`);
   const started = (await response.json()) as { deviceCode: string; userCode: string; verifyUrl: string };
   await runProcess("open", [started.verifyUrl], undefined);
@@ -371,7 +454,7 @@ async function link(config: Config): Promise<string | null> {
   console.log(`Waiting for approval of ${started.userCode} at ${started.verifyUrl}`);
   while (true) {
     await Bun.sleep(linkPollMs);
-    const poll = await fetch(`${config.url}/api/mac/link/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deviceCode: started.deviceCode }) })
+    const poll = await fetch(`${config.url}/api/mac/link/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deviceCode: started.deviceCode }), signal: AbortSignal.timeout(fetchTimeoutMs) })
       .then((result) => result.json() as Promise<LinkPoll>)
       .catch((): LinkPoll => ({ status: "pending" }));
     if (poll.status === "linked") return poll.token;
@@ -385,12 +468,21 @@ async function unlinked(reason: string): Promise<never> {
   process.exit(0);
 }
 
+function postHello(socket: WebSocket, config: Config, claude: boolean): void {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  try {
+    socket.send(JSON.stringify({ type: "hello", name: config.name, roots: config.roots, claude }));
+  } catch {}
+}
+
 async function sendHello(config: Config): Promise<void> {
   const socket = activeSocket;
   if (socket?.readyState !== WebSocket.OPEN) return;
+  const generation = ++helloGeneration;
   const claude = await claudeReady();
-  if (socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify({ type: "hello", name: config.name, roots: config.roots, claude }));
+  lastClaudeReady = claude;
+  if (generation !== helloGeneration || activeSocket !== socket) return;
+  postHello(socket, config, claude);
 }
 
 function connect(config: Config, attempt: number): void {
@@ -399,14 +491,46 @@ function connect(config: Config, attempt: number): void {
   activeSocket = socket;
   let queue: Promise<void> = Promise.resolve();
   let opened = false;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pongTimer: ReturnType<typeof setTimeout> | null = null;
+  const stopKeepalive = () => {
+    if (pingTimer !== null) clearInterval(pingTimer);
+    if (pongTimer !== null) clearTimeout(pongTimer);
+    pingTimer = null;
+    pongTimer = null;
+  };
 
   socket.addEventListener("open", () => {
     opened = true;
     console.log(`Connected to ${config.url} with ${config.roots.length} allowed folders.`);
+    postHello(socket, config, lastClaudeReady);
     void sendHello(config);
+    void startModelServer(config);
+    pingTimer = setInterval(() => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      try {
+        socket.send("ping");
+      } catch {
+        socket.close();
+        return;
+      }
+      if (pongTimer === null) {
+        pongTimer = setTimeout(() => {
+          console.log("Connection timed out waiting for pong. Reconnecting.");
+          socket.close();
+        }, pongTimeoutMs);
+      }
+    }, pingIntervalMs);
   });
 
   socket.addEventListener("message", (event) => {
+    if (event.data === "pong") {
+      if (pongTimer !== null) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
+      return;
+    }
     const request = parseIncoming(event.data);
     if (request === null) return;
     if (request.type === "model-turn") {
@@ -420,17 +544,23 @@ function connect(config: Config, attempt: number): void {
     queue = queue.then(async () => {
       const result = await handle(loadConfig(), request).catch((error: unknown): MacResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
       console.log(`${new Date().toISOString()} ${request.bot.name} ${request.action.type}: ${result.ok ? "done" : result.error}`);
-      socket.send(JSON.stringify({ type: "result", id: request.id, result }));
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(JSON.stringify({ type: "result", id: request.id, result }));
+        } catch {}
+      }
     });
   });
 
   socket.addEventListener("close", async (event) => {
+    stopKeepalive();
     if (activeSocket === socket) activeSocket = null;
     for (const turn of modelTurns.values()) turn.abort();
     if (unlinkedReasons.includes(event.reason)) await unlinked(event.reason);
     if (!opened && (await tokenState(loadConfig())) === "rejected") await unlinked("the link was removed");
     const next = opened ? 0 : attempt + 1;
-    const delay = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** next);
+    const base = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** next);
+    const delay = Math.round(base * (0.75 + Math.random() * 0.5));
     console.log(`Disconnected (${event.code}${event.reason === "" ? "" : ` ${event.reason}`}). Reconnecting in ${Math.round(delay / 1000)}s.`);
     setTimeout(() => connect(loadConfig(), next), delay);
   });
@@ -461,7 +591,12 @@ function osascript(body: string[], args: string[]): Promise<string> {
 
 function parseIncoming(data: unknown): Incoming | null {
   if (typeof data !== "string") return null;
-  const parsed: unknown = JSON.parse(data);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
   if (typeof parsed !== "object" || parsed === null || !("type" in parsed)) return null;
   return parsed.type === "request" || parsed.type === "model-turn" || parsed.type === "model-cancel" ? (parsed as Incoming) : null;
 }
@@ -571,9 +706,9 @@ function runCommand(command: string, cwd: string): Promise<MacResult> {
   return runProcess("/bin/zsh", ["-l", "-c", command], cwd);
 }
 
-function runProcess(file: string, args: string[], cwd: string | undefined, timeoutMs = commandTimeoutMs): Promise<MacResult> {
+function runProcess(file: string, args: string[], cwd: string | undefined, timeoutMs = commandTimeoutMs, env?: Record<string, string | undefined>): Promise<MacResult> {
   return new Promise((resolveResult) => {
-    const child = spawn(file, args, { cwd, timeout: timeoutMs, killSignal: "SIGKILL" });
+    const child = spawn(file, args, { cwd, env, timeout: timeoutMs, killSignal: "SIGKILL" });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => {

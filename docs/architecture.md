@@ -514,6 +514,22 @@ A routine is a scheduled prompt that runs in the Bot's main chat.
 4. Each run is recorded as running, then succeeded, failed or skipped, keeping the last 20. A run is skipped when the previous one is still running. A finished run sends the normal push.
 5. Details → **Routines** shows each one with **Run now**, pause, delete and the run history. **Webhook** copies a private link: `POST /api/hooks/routines/<bot>/<routine>/<token>` starts a run with the request body, up to 64 KB, added as data. It sits outside sign-in, compares the token in constant time, and allows one run a minute.
 
+## Mini apps
+
+A mini app is a small stateful JavaScript program that a Bot keeps across chats, such as a habit tracker or a queue. `src/worker/mini-apps.ts` runs each one as a [Durable Object Facet](https://developers.cloudflare.com/dynamic-workers/usage/durable-object-facets/) of its Bot.
+
+| Part | Behaviour |
+| --- | --- |
+| Code | One ES module that exports `class App extends DurableObject` with `fetch(request)`, up to 256 KB. At most 20 per Bot, named with lowercase letters, digits and dashes |
+| Supervisor | The `Bot` Durable Object. Code, hosts and a version hash live in its `flarebot_mini_apps` table, which the app can't read |
+| Running | `LOADER.get` loads the code under an ID that includes the version hash, with 1 second of CPU and 20 subrequests per request. `ctx.facets.get("mini-app:<name>")` starts it with its own SQLite database |
+| Network | None by default (`globalOutbound: null`). With hosts, every `fetch` goes through `MiniAppOutbound`, which passes only https on the default port to an exact listed host and does not follow redirects |
+| Approval | `save_mini_app` with a host the app didn't have asks for approval first. Through the API key, hosts can only be kept or removed; adding one needs the app |
+| Update | Saving new code or hosts aborts the running copy. The next request starts the new version on the same data |
+| Stop | `POST .../stop` aborts it and keeps the data. A request that takes over 30 seconds is answered with 504 and the app is stopped |
+| Delete | `remove_mini_app` or `DELETE` deletes the facet's database and the code. Deleting the Bot deletes all its mini apps |
+| Calls | The Bot uses `call_mini_app`. `/api/bots/:id/mini-apps/:name/fetch/*` forwards a request without the cookie and authorization headers, drops `Set-Cookie`, and serves the reply with `Content-Security-Policy: sandbox allow-scripts allow-forms`, so app pages can't act as the user |
+
 ## 3D view
 
 `src/web/factory/` is an experimental desktop view of the same Bots, opened with the Chats / 3D switch in the header or `/?view=3d`. It only reads: it adds no API route and no Worker code.
@@ -553,6 +569,7 @@ A routine is a scheduled prompt that runs in the Bot's main chat.
 | Browser | Bots see and control only web pages. Chrome's own UI, its dialogs and other desktop apps aren't reachable by a Bot |
 | Browser speed | Browser actions run one at a time across all Bots, each starting a short `node` process |
 | API | One key with full control and no scopes. There is no route for a Bot's files yet |
+| Mini apps | Local dev doesn't enforce the CPU limit, so an endless loop in a mini app freezes the whole local runtime until a restart. On Cloudflare the 1 second CPU limit applies. A facet shares its Bot's Durable Object, so a busy app can slow that Bot. There is no UI yet, only Bot tools and the API |
 | 3D view | Desktop only. It reads a Bot's main chat, so work in a thread or a group shows as Model. A Bot stays at its last tool's station while the model writes the next tool call, until text streams or the next tool starts |
 
 ## API

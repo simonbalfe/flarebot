@@ -14,6 +14,7 @@ import { cliNamePattern, readSkill } from "./pool";
 import { pushDeviceSchema } from "./native-push";
 import { pushSubscriptionSchema } from "./push";
 import type { RoutinePatch } from "./bot";
+import { maxMiniAppBytes, miniAppNamePattern, miniAppOrigin, normalizeHosts } from "./mini-apps";
 import type { RoutineSchedule } from "./routines";
 import { secretNamePattern } from "./approvals";
 import { type AppEnv, computerName, effortLabels, efforts, macName, modelLabels, models, userName } from "./env";
@@ -23,6 +24,7 @@ export { Bot } from "./bot";
 export { SharedComputer } from "./computer";
 export { Group } from "./group";
 export { Mac } from "./mac";
+export { MiniAppOutbound } from "./mini-apps";
 export { ModelContainer } from "./model-container";
 export { User } from "./user";
 
@@ -54,6 +56,10 @@ const macApproveBody = z.object({ userCode: z.string().trim().min(1).max(20) });
 const botMacBody = z.object({ enabled: z.boolean() });
 const projectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const projectBody = z.object({ name: projectName });
+const miniAppName = z.string().regex(miniAppNamePattern);
+const miniAppBody = z.object({ code: z.string().min(1).max(maxMiniAppBytes), hosts: z.array(z.string().trim().min(1).max(253)).max(10).default([]) });
+const miniAppStrippedHeaders = ["cookie", "authorization"];
+const miniAppMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const newThreadBody = z.object({ project: projectName.nullable().default(null) });
 const threadTitleBody = z.object({ title: z.string().trim().min(1).max(60) });
 const newGroupBody = z.object({
@@ -419,7 +425,13 @@ const codemodeCallbackQuery = z.object({ code: z.string().min(1), state: z.strin
 app.post("/api/mcp/codemode/connect", requireApp, async (c) => c.json({ url: await user(c.env).connectCodemode(new URL(c.req.url).origin) }));
 
 app.get(codemodeCallbackPath, requireApp, async (c) => {
-  await user(c.env).finishCodemode(codemodeCallbackQuery.parse(c.req.query()));
+  const query = codemodeCallbackQuery.safeParse(c.req.query());
+  if (!query.success) return c.redirect(`/?${new URLSearchParams({ connectError: c.req.query("error_description") ?? c.req.query("error") ?? "Sign-in failed" })}`);
+  const failed = await user(c.env)
+    .finishCodemode(query.data)
+    .then(() => null)
+    .catch((error: unknown) => errorText(error));
+  if (failed !== null) return c.redirect(`/?${new URLSearchParams({ connectError: failed })}`);
   return c.redirect("/");
 });
 
@@ -449,7 +461,7 @@ app.get("/api/apps", doc({ id: "listApps", tag: "Apps", summary: "List the app l
   });
 });
 
-app.post("/api/apps/:appId", doc({ id: "addApp", tag: "Apps", summary: "Add an app from the library", description: "Sign-in apps are added unconnected; call connectApp next. apikey apps need token.", body: addAppBody, returns: "server" }), async (c) => {
+app.post("/api/apps/:appId", requireApp, doc({ id: "addApp", tag: "Apps", summary: "Add an app from the library", description: "Sign-in apps are added unconnected; call connectApp next. apikey apps need token.", body: addAppBody, returns: "server" }), async (c) => {
   const entry = catalogEntry(c.req.param("appId"));
   if (entry === undefined) throw new HTTPException(404, { message: "App not found" });
   const body = addAppBody.parse(await c.req.json().catch(() => ({})));
@@ -493,7 +505,7 @@ app.delete("/api/bots/:id/connection-requests/:requestId", requireApp, async (c)
   return c.body(null, 204);
 });
 
-app.delete("/api/mcp/:id", doc({ id: "removeMcpServer", tag: "MCP servers", summary: "Remove a remote MCP server" }), async (c) => {
+app.delete("/api/mcp/:id", requireApp, doc({ id: "removeMcpServer", tag: "MCP servers", summary: "Remove a remote MCP server" }), async (c) => {
   await user(c.env).removeMcpServer(c.req.param("id"));
   return c.body(null, 204);
 });
@@ -543,6 +555,56 @@ app.delete("/api/bots/:id/routines/:routineId", doc({ id: "deleteRoutine", tag: 
   const bot = await ownedBot(c.env, c.req.param("id"));
   if (!(await bot.deleteRoutine(c.req.param("routineId")))) throw new HTTPException(404, { message: "Routine not found" });
   return c.body(null, 204);
+});
+
+app.get("/api/bots/:id/mini-apps", doc({ id: "listMiniApps", tag: "Mini apps", summary: "List a Bot's mini apps", returns: "miniApps: name, hosts, bytes, version, createdAt, updatedAt" }), async (c) => {
+  const bot = await ownedBot(c.env, c.req.param("id"));
+  return c.json({ miniApps: await bot.miniApps() });
+});
+
+app.put("/api/bots/:id/mini-apps/:name", doc({ id: "saveMiniApp", tag: "Mini apps", summary: "Create or update a mini app", description: "code is one ES module that exports class App extends DurableObject. It runs as a Durable Object Facet with its own SQLite database, kept across updates. hosts are the only hosts it may fetch over https; empty means no network. With the API key, hosts can only be kept or removed; adding one needs the app.", body: miniAppBody, returns: "miniApp" }), async (c) => {
+  const name = miniAppName.parse(c.req.param("name"));
+  const body = miniAppBody.parse(await c.req.json());
+  const bot = await ownedBot(c.env, c.req.param("id"));
+  if (c.get("apiKey") === true) {
+    const current = (await bot.miniApps()).find((miniApp) => miniApp.name === name)?.hosts ?? [];
+    if (normalizeHosts(body.hosts).some((host) => !current.includes(host))) throw new HTTPException(403, { message: "Adding hosts is only available in the app" });
+  }
+  const result = await bot.saveMiniApp(name, body.code, body.hosts);
+  return result.ok ? c.json({ miniApp: result.app }) : c.json({ error: result.error }, 400);
+});
+
+app.post("/api/bots/:id/mini-apps/:name/stop", doc({ id: "stopMiniApp", tag: "Mini apps", summary: "Stop a running mini app", description: "Its data is kept. The next request starts it again." }), async (c) => {
+  const bot = await ownedBot(c.env, c.req.param("id"));
+  if (!(await bot.stopMiniApp(miniAppName.parse(c.req.param("name"))))) throw new HTTPException(404, { message: "Mini app not found" });
+  return c.body(null, 204);
+});
+
+app.delete("/api/bots/:id/mini-apps/:name", doc({ id: "deleteMiniApp", tag: "Mini apps", summary: "Delete a mini app and its data" }), async (c) => {
+  const bot = await ownedBot(c.env, c.req.param("id"));
+  if (!(await bot.removeMiniApp(miniAppName.parse(c.req.param("name"))))) throw new HTTPException(404, { message: "Mini app not found" });
+  return c.body(null, 204);
+});
+
+app.on(miniAppMethods, ["/api/bots/:id/mini-apps/:name/fetch", "/api/bots/:id/mini-apps/:name/fetch/*"], async (c) => {
+  const name = miniAppName.parse(c.req.param("name"));
+  const bot = await ownedBot(c.env, c.req.param("id"));
+  const url = new URL(c.req.url);
+  const prefix = `/api/bots/${c.req.param("id")}/mini-apps/${name}/fetch`;
+  const headers = new Headers(c.req.raw.headers);
+  for (const header of miniAppStrippedHeaders) headers.delete(header);
+  const target = new URL(`${url.pathname.slice(prefix.length) || "/"}${url.search}`, miniAppOrigin);
+  if (target.origin !== miniAppOrigin) throw new HTTPException(400, { message: "Invalid mini app path" });
+  const hasBody = c.req.method !== "GET" && c.req.method !== "HEAD";
+  const body = hasBody ? await cappedBody(c) : undefined;
+  const request = new Request(target, { method: c.req.method, headers, body: body === undefined ? undefined : body.slice() });
+  const response = await bot.callMiniApp(name, request);
+  if (response === null) throw new HTTPException(404, { message: "Mini app not found" });
+  const replyHeaders = new Headers(response.headers);
+  replyHeaders.delete("set-cookie");
+  replyHeaders.set("content-security-policy", "sandbox allow-scripts allow-forms");
+  replyHeaders.set("x-content-type-options", "nosniff");
+  return new Response(response.body, { status: response.status, headers: replyHeaders });
 });
 
 app.post("/api/bots/:id/approvals/:approvalId", requireApp, async (c) => {
@@ -730,7 +792,7 @@ app.post("/api/computer/start", doc({ id: "startComputer", tag: "Computer", summ
 
 app.post("/api/computer/stop", doc({ id: "stopComputer", tag: "Computer", summary: "Back up and stop the shared computer", returns: "running" }), async (c) => c.json(await computer(c.env).stop()));
 
-app.post("/api/computer/reset", doc({ id: "resetComputer", tag: "Computer", summary: "Destroy the shared computer and its snapshot", description: "wipe=true also deletes the backups.", returns: "running", query: resetQuery }), async (c) => c.json(await computer(c.env).reset(c.req.query("wipe") === "true")));
+app.post("/api/computer/reset", doc({ id: "resetComputer", tag: "Computer", summary: "Destroy the shared computer and its snapshot", description: "wipe=true also deletes the backups.", returns: "running", query: resetQuery }), async (c) => c.json(await computer(c.env).reset(resetQuery.parse(c.req.query()).wipe === "true")));
 
 app.post("/api/computer/cookies", requireApp, doc({ id: "importCookies", tag: "Computer", summary: "Import cookies into Chrome on the computer", returns: "The import counts", body: cookiesBody }), async (c) => {
   const body = cookiesBody.parse(await c.req.json());

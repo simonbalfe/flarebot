@@ -74,6 +74,11 @@ export class Mac extends DurableObject<Env> {
   #pending = new Map<string, (result: MacResult) => void>();
   #turns = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
   status(): MacStatus {
     const device = this.#device();
     const link = this.#link();
@@ -137,11 +142,19 @@ export class Mac extends DurableObject<Env> {
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.#turns.set(id, controller);
-        socket.send(JSON.stringify({ type: "model-turn", id, body }));
+        try {
+          socket.send(JSON.stringify({ type: "model-turn", id, body }));
+        } catch {
+          this.#turns.delete(id);
+          this.#safeEnqueue(controller, failureLine("The Mac connection failed"));
+          this.#safeClose(controller);
+        }
       },
       cancel: () => {
         if (!this.#turns.delete(id) || socket.readyState !== WebSocket.OPEN) return;
-        socket.send(JSON.stringify({ type: "model-cancel", id }));
+        try {
+          socket.send(JSON.stringify({ type: "model-cancel", id }));
+        } catch {}
       },
     });
   }
@@ -174,15 +187,16 @@ export class Mac extends DurableObject<Env> {
       return;
     }
     if (parsed.data.type === "model-chunk") {
-      this.#turns.get(parsed.data.id)?.enqueue(encoder.encode(parsed.data.data));
+      const controller = this.#turns.get(parsed.data.id);
+      if (controller !== undefined) this.#safeEnqueue(controller, encoder.encode(parsed.data.data));
       return;
     }
     if (parsed.data.type === "model-end") {
       const controller = this.#turns.get(parsed.data.id);
       if (controller === undefined) return;
       this.#turns.delete(parsed.data.id);
-      if (parsed.data.error !== undefined) controller.enqueue(failureLine(parsed.data.error));
-      controller.close();
+      if (parsed.data.error !== undefined) this.#safeEnqueue(controller, failureLine(parsed.data.error));
+      this.#safeClose(controller);
       return;
     }
     const resolve = this.#pending.get(parsed.data.id);
@@ -193,11 +207,13 @@ export class Mac extends DurableObject<Env> {
 
   override webSocketClose(socket: WebSocket): void {
     if (this.ctx.getWebSockets().some((other) => other !== socket)) return;
+    this.ctx.storage.kv.delete("claude");
     this.#failPending("The Mac disconnected");
   }
 
   override webSocketError(socket: WebSocket): void {
     if (this.ctx.getWebSockets().some((other) => other !== socket)) return;
+    this.ctx.storage.kv.delete("claude");
     this.#failPending("The Mac connection failed");
   }
 
@@ -212,7 +228,12 @@ export class Mac extends DurableObject<Env> {
         resolve({ ok: false, error: "No answer from the Mac in time" });
       }, requestTimeoutMs);
     });
-    socket.send(JSON.stringify({ type: "request", id, bot, action }));
+    try {
+      socket.send(JSON.stringify({ type: "request", id, bot, action }));
+    } catch {
+      this.#pending.delete(id);
+      return { ok: false, error: "The Mac connection failed" };
+    }
     return result;
   }
 
@@ -230,6 +251,7 @@ export class Mac extends DurableObject<Env> {
 
   #closeSockets(reason: string): void {
     for (const socket of this.ctx.getWebSockets()) socket.close(1000, reason);
+    this.ctx.storage.kv.delete("claude");
     this.#failPending(reason);
   }
 
@@ -237,9 +259,21 @@ export class Mac extends DurableObject<Env> {
     for (const resolve of this.#pending.values()) resolve({ ok: false, error });
     this.#pending.clear();
     for (const controller of this.#turns.values()) {
-      controller.enqueue(failureLine(error));
-      controller.close();
+      this.#safeEnqueue(controller, failureLine(error));
+      this.#safeClose(controller);
     }
     this.#turns.clear();
+  }
+
+  #safeEnqueue(controller: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array): void {
+    try {
+      controller.enqueue(chunk);
+    } catch {}
+  }
+
+  #safeClose(controller: ReadableStreamDefaultController<Uint8Array>): void {
+    try {
+      controller.close();
+    } catch {}
   }
 }

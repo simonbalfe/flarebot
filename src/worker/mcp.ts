@@ -61,19 +61,10 @@ function clip(content: LlmContent): LlmContent {
   return { ...content, text: `${content.text.slice(0, maxTextChars)}\n[cut at ${maxTextChars} characters]` };
 }
 
-function withTimeout<T>(promise: Promise<T>): Promise<T> {
-  const signal = AbortSignal.timeout(requestTimeoutMs);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error("The MCP server did not answer in time"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
-
 async function withClient<T>(server: McpServerConfig, work: (client: McpClient) => Promise<T>): Promise<T> {
-  const client = new McpClient(clientInfo);
+  const client = new McpClient({ ...clientInfo, requestTimeoutMs, connectTimeoutMs: requestTimeoutMs });
   try {
-    await withTimeout(client.connect(new StreamableHttpTransport({ url: server.url, headers: server.headers, openGetStream: false, ...(server.authProvider === undefined ? {} : { authProvider: server.authProvider }) })));
+    await client.connect(new StreamableHttpTransport({ url: server.url, headers: server.headers, openGetStream: false, ...(server.authProvider === undefined ? {} : { authProvider: server.authProvider }) }));
     return await work(client);
   } finally {
     await client.close().catch(() => undefined);
@@ -82,13 +73,13 @@ async function withClient<T>(server: McpServerConfig, work: (client: McpClient) 
 
 export function listTools(server: McpServerConfig): Promise<McpTool[]> {
   return withClient(server, async (client) =>
-    (await client.listTools({ signal: AbortSignal.timeout(requestTimeoutMs) })).map((tool) => ({ name: tool.name, description: tool.description ?? tool.title ?? "", inputSchema: tool.inputSchema, readOnly: tool.annotations?.readOnlyHint === true })),
+    (await client.listTools()).map((tool) => ({ name: tool.name, description: tool.description ?? tool.title ?? "", inputSchema: tool.inputSchema, readOnly: tool.annotations?.readOnlyHint === true })),
   );
 }
 
 export function callTool(server: McpServerConfig, name: string, args: Record<string, unknown>): Promise<McpCallResult> {
   return withClient(server, async (client) => {
-    const result = await client.callTool(name, args, { signal: AbortSignal.timeout(requestTimeoutMs) });
+    const result = await client.callTool(name, args);
     return { content: toLlmContent(result).map(clip), isError: result.isError === true };
   });
 }

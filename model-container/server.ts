@@ -140,7 +140,8 @@ async function streamWithRecovery(
       if (event.type === "error" && sessionMismatch.test(event.error.errorMessage ?? "")) {
         forgetSession();
         if (forwarding || sawTool) {
-          send({ type: "done", reason: "stop", message: { ...event.error, stopReason: "stop", errorMessage: undefined } });
+          const reason = sawTool ? "toolUse" : "stop";
+          send({ type: "done", reason, message: { ...event.error, stopReason: reason, errorMessage: undefined } });
           return;
         }
         retry = true;
