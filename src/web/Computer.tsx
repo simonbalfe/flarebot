@@ -17,18 +17,24 @@ function Screen({ title, viewOnly, showControls = false }: { title: string; view
 
 export function ComputerPanel({ status, onOpen, onStart, onStop }: { status: ComputerStatus | null; onOpen: () => void; onStart: () => void; onStop: () => void }) {
   const running = status?.running === true;
+  const [reloadKey, setReloadKey] = useState(0);
   return (
     <div className="flex flex-col gap-3">
       <div className="relative aspect-[16/10] overflow-hidden rounded-[18px] bg-fb-sidebar">
         {running ? (
-          <div role="button" tabIndex={0} aria-label="Open computer" onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }} className="absolute inset-0 cursor-pointer"><Screen title="Computer preview" viewOnly /></div>
+          <div role="button" tabIndex={0} aria-label="Open computer" onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } }} className="absolute inset-0 cursor-pointer"><Screen key={reloadKey} title="Computer preview" viewOnly /></div>
         ) : (
           <div className="absolute inset-0 grid place-items-center"><Button size="sm" onClick={onStart}>Start</Button></div>
         )}
       </div>
       <div className="fb-callout flex items-center justify-between">
         <span className="text-fb-preview">{running ? "Running" : "Sleeping"}</span>
-        {running ? <Button size="sm" variant="secondary" onClick={onStop}>Stop</Button> : null}
+        {running ? (
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" variant="secondary" onClick={() => setReloadKey((count) => count + 1)}>Reload</Button>
+            <Button size="sm" variant="secondary" onClick={onStop}>Stop</Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

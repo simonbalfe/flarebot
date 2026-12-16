@@ -14,8 +14,8 @@ export type ConversationContentProps = ComponentProps<typeof StickToBottom.Conte
 
 export const ConversationContent = ({ className, scrollClassName, ...props }: ConversationContentProps) => (
   <StickToBottom.Content
-    scrollClassName={cn("absolute inset-0 [scrollbar-width:none]", scrollClassName)}
-    className={cn("flex min-h-full w-full flex-col gap-1.5 px-3 py-4 md:px-5", className)}
+    scrollClassName={cn("absolute inset-0 overflow-y-auto [scrollbar-width:none]", scrollClassName)}
+    className={cn("flex w-full flex-col gap-1.5 px-3 py-4 md:px-5", className)}
     {...props}
   />
 );

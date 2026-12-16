@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Confirmation, ConfirmationAction, ConfirmationActions, ConfirmationLabel, ConfirmationTitle } from "@/components/ai-elements/confirmation";
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -162,10 +163,10 @@ export function Transcript({ view, bots, pending, onTakeOver, cards }: { view: B
           const showTime = row.at - previousAt > timeGapMs;
           previousAt = row.at;
           return (
-            <div key={row.id} className="contents">
+            <Fragment key={row.id}>
               {showTime ? <div className="py-1 text-center text-xs leading-4 text-fb-time">{formatClock(row.at)}</div> : null}
               <RowView row={row} live={view.busy && index === rows.length - 1} bots={bots} />
-            </div>
+            </Fragment>
           );
         })}
         {pending.map((message) => <MyBubble key={message.key} text={message.text} mentions={botMentions(bots)} />)}
