@@ -13,7 +13,7 @@
     "cap:android": "scripts/cap.sh run android",
     "cap:ios": "scripts/cap.sh open ios",
     "android:release": "scripts/android-release.sh",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts && tsc --noEmit -p model-container"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts && tsc --noEmit -p model-container && tsc --noEmit -p vps"
   },
   "dependencies": {
     "@capacitor/android": "8.6.0",
