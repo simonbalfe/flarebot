@@ -22,8 +22,9 @@ import { disablePush, enablePush, onNotificationOpen, pushSupported, restorePush
 import "./theme";
 import { ActivitySection, SecretsSection, TrustSection } from "./Approvals";
 import { AppLibrary } from "./Apps";
+import { ProvidersModal } from "./Providers";
 import { categoryLabels } from "../worker/catalog";
-import { appsQuery, botsQuery, clisQuery, computerQuery, keys, macQuery, mcpQuery, ownSkillsQuery, secretsQuery, showError, skillsQuery, viewQuery } from "./queries";
+import { appsQuery, botsQuery, clisQuery, computerQuery, keys, macQuery, mcpQuery, ownSkillsQuery, providersQuery, secretsQuery, showError, skillsQuery, viewQuery } from "./queries";
 import { RoutinesSection } from "./Routines";
 import type { WorkspaceSearch } from "./router";
 import { Transcript } from "./Transcript";
@@ -443,7 +444,7 @@ function Picker({ label, value, options, onChange }: { label: string; value: str
   );
 }
 
-function DetailsPanel({ view, index, models, efforts, mcpServers, onModel, onEffort, onClear, onRole, onForget, onToggleMcp, onAddMcp, onRemoveMcp, onConnectServer, onLibrary, children }: { view: BotView; index: number; models: PickerOption[]; efforts: PickerOption[]; mcpServers: McpServerSummary[]; onModel: (model: string) => void; onEffort: (effort: string) => void; onClear: () => void; onRole: (role: string) => void; onForget: (index: number) => void; onToggleMcp: (id: string) => void; onAddMcp: (input: { name: string; url: string; token: string }) => Promise<boolean>; onRemoveMcp: (id: string) => void; onConnectServer: (server: McpServerSummary) => void; onLibrary: () => void; children: ReactNode }) {
+function DetailsPanel({ view, index, models, efforts, mcpServers, onModel, onEffort, onProviders, onClear, onRole, onForget, onToggleMcp, onAddMcp, onRemoveMcp, onConnectServer, onLibrary, children }: { view: BotView; index: number; models: PickerOption[]; efforts: PickerOption[]; mcpServers: McpServerSummary[]; onModel: (model: string) => void; onEffort: (effort: string) => void; onProviders: () => void; onClear: () => void; onRole: (role: string) => void; onForget: (index: number) => void; onToggleMcp: (id: string) => void; onAddMcp: (input: { name: string; url: string; token: string }) => Promise<boolean>; onRemoveMcp: (id: string) => void; onConnectServer: (server: McpServerSummary) => void; onLibrary: () => void; children: ReactNode }) {
   const [role, setRole] = useState(view.profile.role);
   const saveRole = () => {
     if (role.trim() !== view.profile.role) onRole(role.trim());
@@ -470,6 +471,7 @@ function DetailsPanel({ view, index, models, efforts, mcpServers, onModel, onEff
         <Picker label="Model" value={view.profile.model} options={models} onChange={onModel} />
         <Picker label="Effort" value={view.profile.effort} options={efforts} onChange={onEffort} />
       </div>
+      <Button type="button" size="sm" variant="secondary" onClick={onProviders}>Providers</Button>
       <div className="flex flex-col gap-0.5">
         <span className="text-fb-preview">Folder</span>
         <span className="font-mono text-xs [overflow-wrap:anywhere]">{view.workspace.path}</span>
@@ -646,6 +648,7 @@ export function Workspace() {
   const [renamingThread, setRenamingThread] = useState<ThreadSummary | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [sidebarWidthPx, setSidebarWidthPx] = useState(sidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
 
@@ -684,6 +687,8 @@ export function Workspace() {
   const ownSkills = useQuery({ ...ownSkillsQuery(currentId ?? ""), enabled: details && currentId !== null }).data?.skills ?? [];
   const appsResult = useQuery({ ...appsQuery, enabled: libraryOpen });
   const library = libraryOpen ? (appsResult.data?.apps ?? null) : null;
+  const providersResult = useQuery({ ...providersQuery, enabled: providersOpen });
+  const providersList = providersOpen ? (providersResult.data?.providers ?? null) : null;
 
   const refresh = (...queryKeys: QueryKey[]) => Promise.all(queryKeys.map((queryKey) => queries.invalidateQueries({ queryKey })));
   const loadBots = () => refresh(keys.bots);
@@ -998,6 +1003,7 @@ export function Workspace() {
                   efforts={efforts}
                   onModel={(model) => currentId !== null && void guard(() => api.setModel(currentId, model)).then(() => loadView(currentId, threadId))}
                   onEffort={(effort) => currentId !== null && void guard(() => api.setEffort(currentId, effort)).then(() => loadView(currentId, threadId))}
+                  onProviders={() => setProvidersOpen(true)}
                   onClear={() => currentId !== null && setConfirmation({ title: `Clear ${shown.profile.name}'s main chat?`, action: "Clear", run: () => void guard(() => api.clearMain(currentId)).then(() => Promise.all([loadView(currentId, threadId), loadBots()])) })}
                   onRole={(role) => currentId !== null && void guard(() => api.setRole(currentId, role)).then(() => Promise.all([loadView(currentId, threadId), loadBots()]))}
                   onForget={(index) => currentId !== null && void guard(() => api.forget(currentId, index)).then(() => loadView(currentId, threadId))}
@@ -1070,6 +1076,24 @@ export function Workspace() {
   const overlays = (
     <>
       {library === null ? null : <AppLibrary apps={library} categories={categoryLabels} onAdd={addApp} onClose={() => setLibraryOpen(false)} />}
+      {providersList === null ? null : (
+        <ProvidersModal
+          providers={providersList}
+          onSaveBuiltin={async (id, input) => {
+            await guard(() => api.setProvider(id, input));
+            await refresh(keys.providers, keys.bots);
+          }}
+          onAddCustom={async (input) => {
+            await guard(() => api.addCustomProvider(input));
+            await refresh(keys.providers, keys.bots);
+          }}
+          onRemove={async (id) => {
+            await guard(() => api.removeProvider(id));
+            await refresh(keys.providers, keys.bots);
+          }}
+          onClose={() => setProvidersOpen(false)}
+        />
+      )}
       {overlay === "take" && summary !== undefined ? (
         <TakeOver
           name={summary.name}

@@ -67,6 +67,15 @@ For one user over a 30-day month, from [Containers pricing](https://developers.c
 | 3D view in plain three.js, loaded with one `lazy` import | One dependency instead of three with react-three-fiber, the render loop stays outside React, and about 146 KB gzipped stays out of the main bundle for the PWA and phone apps |
 | 3D view reads the existing API in its first version | No Worker change. Later: an `activity` field reported by the `Bot` Durable Object so one `/api/bots` poll carries every Bot's station, then bloom, a dusk sky for dark mode and a group table |
 
+## Generic Flarebot (Cloudflare + VPS + Any Model/Subscription)
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1. Universal Provider Registry | Replace Claude-only model config with a dynamic `pi-ai` provider registry: Cloudflare Workers AI, Gemini, Anthropic, OpenAI, OpenRouter, xAI, DeepSeek, Groq, Mistral, custom OpenAI-compatible endpoints (Ollama/vLLM/LiteLLM), plus Claude & CLI/ACP subscription bridges | Built (API + custom endpoints + UI); CLI/ACP & OAuth subscriptions next |
+| 2. Extract `src/core/` | Separate `Bot`, `User`, `Group`, tools, MCP, routines, approvals and Hono routes from `cloudflare:workers` behind 5 host interfaces (`ActorHost`, `AuthHost`, `WorkspaceHost`, `ComputerHost`, `MiniAppHost`) | Planned |
+| 3. VPS Host (`src/hosts/vps/`) | Run the same core on a Linux VPS with `openNodeSqliteStorage`, local SQLite Better Auth, local git + `bwrap` workspaces, local Chrome CDP, and native CLI/ACP bridges (`claude`, `agy`, `codex`) | Planned |
+| 4. Hybrid Mode | Run 100% Cloudflare, 100% VPS, or Cloudflare UI + VPS inference/tools over the shared WebSocket bridge | Planned |
+
 ## Next steps
 
 1. Browser Run for public pages, so Chrome on the computer is needed only for logged-in sites.

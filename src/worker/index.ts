@@ -17,7 +17,7 @@ import type { RoutinePatch } from "./bot";
 import { maxMiniAppBytes, miniAppNamePattern, miniAppOrigin, normalizeHosts } from "./mini-apps";
 import type { RoutineSchedule } from "./routines";
 import { secretNamePattern } from "./approvals";
-import { type AppEnv, computerName, effortLabels, efforts, macName, modelLabels, models, userName } from "./env";
+import { type AppEnv, computerName, effortLabels, efforts, macName, userName } from "./env";
 
 export { WorkspaceServiceProxy } from "@cloudflare/computer";
 export { Bot } from "./bot";
@@ -67,7 +67,14 @@ const newGroupBody = z.object({
   botIds: z.array(idSchema).min(2).max(6),
 });
 const messageBody = z.object({ text: z.string().trim().min(1).max(20_000) });
-const modelBody = z.object({ model: z.enum(models) });
+const modelBody = z.object({ model: z.string().trim().min(1).max(200) });
+const builtinProviderBody = z.object({ apiKey: z.string().trim().min(1).max(4000), accountId: z.string().trim().max(128).optional() });
+const customProviderBody = z.object({
+  name: z.string().trim().min(1).max(60),
+  baseUrl: z.url({ protocol: /^https?$/ }),
+  apiKey: z.string().trim().max(4000).optional(),
+  models: z.array(z.string().trim().min(1).max(160)).min(1).max(50),
+});
 const effortBody = z.object({ effort: z.enum(efforts) });
 const cookiesBody = z.object({ cookies: z.array(z.record(z.string(), z.unknown())).max(50_000) });
 const fileQuery = z.object({
@@ -214,7 +221,32 @@ async function ownedGroup(env: Env, id: string) {
   return env.GROUP.getByName(id);
 }
 
-app.get("/api/bots", doc({ id: "listBots", tag: "Bots", summary: "List Bots, groups, projects, models and efforts", returns: "bots (id, name, role, model, typing, last, lastAt, needsYou), groups, projects, models and efforts" }), async (c) => c.json({ bots: await user(c.env).list(), groups: await user(c.env).groups(), projects: await user(c.env).projects(), models: models.map((id) => ({ id, label: modelLabels[id] })), efforts: efforts.map((id) => ({ id, label: effortLabels[id] })) }));
+app.get("/api/bots", doc({ id: "listBots", tag: "Bots", summary: "List Bots, groups, projects, models and efforts", returns: "bots (id, name, role, model, typing, last, lastAt, needsYou), groups, projects, models and efforts" }), async (c) => c.json({ bots: await user(c.env).list(), groups: await user(c.env).groups(), projects: await user(c.env).projects(), models: await user(c.env).availableModels(), efforts: efforts.map((id) => ({ id, label: effortLabels[id] })) }));
+
+app.get("/api/providers", doc({ id: "listProviders", tag: "Providers", summary: "List model providers and configuration status", returns: "providers: id, kind, name, configured, needsAccountId, accountId, baseUrl, modelCount, models" }), async (c) => c.json({ providers: await user(c.env).providers() }));
+
+app.put("/api/providers/:id", requireApp, doc({ id: "setProvider", tag: "Providers", summary: "Configure a built-in model provider", body: builtinProviderBody, returns: "provider" }), async (c) => {
+  const body = builtinProviderBody.parse(await c.req.json());
+  try {
+    return c.json({ provider: await user(c.env).setBuiltinProvider(c.req.param("id"), body) });
+  } catch (error) {
+    return c.json({ error: errorText(error) }, 400);
+  }
+});
+
+app.post("/api/providers/custom", requireApp, doc({ id: "addCustomProvider", tag: "Providers", summary: "Add or update a custom OpenAI-compatible provider", body: customProviderBody, returns: "provider" }), async (c) => {
+  const body = customProviderBody.parse(await c.req.json());
+  try {
+    return c.json({ provider: await user(c.env).addCustomProvider(body) }, 201);
+  } catch (error) {
+    return c.json({ error: errorText(error) }, 400);
+  }
+});
+
+app.delete("/api/providers/:id", requireApp, doc({ id: "removeProvider", tag: "Providers", summary: "Clear a built-in provider key or remove a custom provider" }), async (c) => {
+  await user(c.env).removeProvider(c.req.param("id"));
+  return c.body(null, 204);
+});
 
 app.post("/api/groups", doc({ id: "createGroup", tag: "Groups", summary: "Create a group chat of 2 to 6 Bots", returns: "The group: id, name and memberIds", body: newGroupBody }), async (c) => {
   const body = newGroupBody.parse(await c.req.json());
@@ -372,6 +404,8 @@ app.post("/api/bots/:id/clear", doc({ id: "clearMainChat", tag: "Bots", summary:
 
 app.put("/api/bots/:id/model", doc({ id: "setBotModel", tag: "Bots", summary: "Set a Bot's model", body: modelBody }), async (c) => {
   const body = modelBody.parse(await c.req.json());
+  const available = await user(c.env).availableModels();
+  if (!available.some((candidate) => candidate.id === body.model)) throw new HTTPException(400, { message: "Model is not available from any configured provider" });
   const id = c.req.param("id");
   const bot = await ownedBot(c.env, id);
   await bot.setModel(body.model);

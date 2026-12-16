@@ -1,17 +1,17 @@
 import type { WorkspaceStub } from "@cloudflare/computer";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import { type Conversation, type ConversationId, createRegistry, Harness, type SubmissionId, type SubmissionRecord, type Wake } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { claudeProvider, claudeProviderId, claudeToken, claudeTransport } from "./claude";
+import { claudeProvider, claudeToken, claudeTransport } from "./claude";
 import { claudeModelId, defaultEffort, type Effort, userName } from "./env";
 import { botAuthor, createFiles, ensureLocalClone, type Files, localSave, scanLocalSkills, sendToComputer } from "./files";
 import { createTracer } from "./langfuse";
 import { MiniApps, type MiniAppResult, type MiniAppSummary } from "./mini-apps";
 import { type CliSummary, type OwnSkill, ownSkillsDir, type PoolKind, type SkillSummary } from "./pool";
+import { buildCustomProvider, parseModelRef, registerProviders, userCredentialStore } from "./providers";
 import type { PoolResult } from "./user";
 import { catalog, searchCatalog } from "./catalog";
 import { codemodeAuthProvider, notConnectedMessage, tokenAuthProvider } from "./codemode-auth";
@@ -25,7 +25,6 @@ import { botReply, toTranscriptView, type TranscriptView } from "./view";
 
 const context = BACKGROUND_CONTEXT;
 const heartbeatMs = 60_000;
-const provider = claudeProviderId;
 const takeoverDoneMessage = "I'm done, continue.";
 const unfinishedMessage = "I could not finish that.";
 const maxDeliveryAttempts = 5;
@@ -169,6 +168,7 @@ export type SecretAsk = { kind: "ready" } | { kind: "pending" } | { kind: "error
 
 export class Bot extends DurableObject<Env> {
   #harness!: Harness;
+  #models!: MutableModels;
   #files: Files;
   #miniApps: MiniApps;
   #root!: Conversation;
@@ -200,9 +200,11 @@ export class Bot extends DurableObject<Env> {
       const alarm = await ctx.storage.getAlarm();
       if (alarm === null || alarm > fallback) await ctx.storage.setAlarm(fallback);
 
-      const models = createModels({ credentials: new InMemoryCredentialStore() });
+      const models = createModels({ credentials: userCredentialStore((providerId) => env.USER.getByName(userName).providerCredential(providerId)) });
+      this.#models = models;
       const tracer = createTracer(env, (work) => ctx.waitUntil(work), () => ({ kind: "bot", id: this.#profile().id, name: this.#profile().name }));
       models.setProvider(claudeProvider({ session: () => ({ send: claudeTransport(env, this.#profile().id), id: this.#profile().id }), token: claudeToken(env), recordTurn: tracer.recordTurn }, () => this.#profile().effort));
+      registerProviders(models, await env.USER.getByName(userName).customProviderSpecs().catch(() => []));
 
       const registry = createRegistry();
       registry.install(
@@ -641,7 +643,7 @@ export class Bot extends DurableObject<Env> {
 
   async init(profile: BotProfile): Promise<void> {
     this.ctx.storage.kv.put("profile", profile);
-    await this.#root.configure({ model: { provider, modelId: profile.model } }, context);
+    await this.#root.configure({ model: parseModelRef(profile.model) }, context);
   }
 
   async send(text: string): Promise<void> {
@@ -676,7 +678,7 @@ export class Bot extends DurableObject<Env> {
 
   async startThread(project: string | null): Promise<ThreadSummary> {
     if (project !== null && !(await this.env.USER.getByName(userName).projects()).includes(project)) throw new Error(`No project named ${project}`);
-    const conversation = await this.#harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider, modelId: this.#profile().model } } }, context);
+    const conversation = await this.#harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: parseModelRef(this.#profile().model) } }, context);
     const thread: StoredThread = { id: crypto.randomUUID(), title: "", createdAt: Date.now(), project, conversationId: conversation.id, lastSubmission: null, closed: false };
     this.ctx.storage.kv.put("threads", [...this.#storedThreads(), thread]);
     this.#threadConversations.set(thread.id, Promise.resolve(conversation));
@@ -842,12 +844,16 @@ export class Bot extends DurableObject<Env> {
 
   async #moveOffOpenRouter(): Promise<void> {
     const model = this.ctx.storage.kv.get<StoredProfile>("profile")?.model;
-    if (model === undefined || model === claudeModelId(model)) return;
+    if (model === undefined || !/^anthropic\/claude-.*\./.test(model)) return;
     await this.setModel(claudeModelId(model));
   }
 
   async setModel(model: string): Promise<void> {
-    const change = { model: { provider, modelId: model } };
+    const ref = parseModelRef(model);
+    if (ref.provider.startsWith("custom:") && this.#models.getProvider(ref.provider) === undefined) {
+      for (const spec of await this.env.USER.getByName(userName).customProviderSpecs()) this.#models.setProvider(buildCustomProvider(spec));
+    }
+    const change = { model: ref };
     await this.#root.configure(change, context);
     for (const groupId of Object.keys(this.#conversationIds())) {
       const conversation = await this.#groupConversation(groupId);
@@ -1213,7 +1219,7 @@ export class Bot extends DurableObject<Env> {
     const stored = this.#conversationIds()[groupId];
     const found = stored === undefined ? undefined : await this.#harness.conversation(stored, context);
     if (found !== undefined) return found;
-    const created = await this.#harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider, modelId: this.#profile().model } } }, context);
+    const created = await this.#harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: parseModelRef(this.#profile().model) } }, context);
     this.ctx.storage.kv.put("groupConversations", { ...this.#conversationIds(), [groupId]: created.id });
     return created;
   }

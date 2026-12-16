@@ -1,11 +1,13 @@
+import type { ApiKeyCredential } from "@earendil-works/pi-ai";
 import { authorizeMcp, type McpOAuthState } from "@earendil-works/pi-mcp/oauth";
 import { DurableObject } from "cloudflare:workers";
 import { catalogEntry, clientEnvPrefix } from "./catalog";
 import { deleteBotBackup } from "./backups";
 import { clientMetadataPath, codemodeOAuth, mcpCallbackPath, mcpOAuth, type OAuthClient } from "./codemode-auth";
-import { claudeModelId, defaultEffort } from "./env";
+import { defaultEffort } from "./env";
 import { codemodeServer, isBuiltInServer, listTools, type McpServerConfig, type McpServerSummary, serverSummary } from "./mcp";
 import { addCli, type CliSummary, ensurePool, inspectSkill, type PoolKind, publishCli, publishSkill, removeItem, unpackUpload } from "./pool";
+import { availableModels, type BuiltinProviderId, customProviderId, type CustomProviderSpec, customProviderSpecOf, isBuiltinProviderId, type ModelOption, providerSummaries, type ProviderSummary, type StoredCustomProvider, type StoredProvider } from "./providers";
 import { type PushDevice, sendDevicePush } from "./native-push";
 import { createVapidKeys, type PushMessage, type PushSubscriptionInput, sendPush, type VapidKeys } from "./push";
 import { projectExists } from "./repos";
@@ -531,6 +533,79 @@ export class User extends DurableObject<Env> {
     });
   }
 
+  providers(): ProviderSummary[] {
+    return providerSummaries(this.#storedProviders());
+  }
+
+  availableModels(): ModelOption[] {
+    return availableModels(this.#storedProviders());
+  }
+
+  customProviderSpecs(): CustomProviderSpec[] {
+    return this.#storedProviders()
+      .filter((item): item is StoredCustomProvider => item.kind === "custom")
+      .map(customProviderSpecOf);
+  }
+
+  async setBuiltinProvider(id: string, input: { apiKey: string; accountId?: string }): Promise<ProviderSummary> {
+    if (!isBuiltinProviderId(id)) throw new Error(`Unknown provider: ${id}`);
+    if (id === "cloudflare-workers-ai" && !input.accountId?.trim()) throw new Error("Cloudflare Workers AI needs an Account ID");
+    const sealed = await seal(this.env, `provider:${id}`, input.apiKey);
+    const next: StoredProvider = {
+      id: id as BuiltinProviderId,
+      kind: "builtin",
+      ...(input.accountId?.trim() ? { accountId: input.accountId.trim() } : {}),
+      iv: sealed.iv,
+      data: sealed.data,
+      updatedAt: Date.now(),
+    };
+    this.ctx.storage.kv.put("providers", [...this.#storedProviders().filter((item) => item.id !== id), next]);
+    const summary = this.providers().find((item) => item.id === id);
+    if (summary === undefined) throw new Error("Provider save failed");
+    return summary;
+  }
+
+  async addCustomProvider(input: { name: string; baseUrl: string; apiKey?: string; models: string[] }): Promise<ProviderSummary> {
+    const id = customProviderId(input.name);
+    const models = [...new Set(input.models.map((model) => model.trim()).filter(Boolean))];
+    if (models.length === 0) throw new Error("Give at least one model ID");
+    const sealed = input.apiKey && input.apiKey.trim() !== "" ? await seal(this.env, `provider:${id}`, input.apiKey.trim()) : null;
+    const next: StoredCustomProvider = {
+      id,
+      kind: "custom",
+      name: input.name.trim(),
+      baseUrl: input.baseUrl.trim().replace(/\/+$/, ""),
+      models,
+      iv: sealed?.iv ?? null,
+      data: sealed?.data ?? null,
+      updatedAt: Date.now(),
+    };
+    this.ctx.storage.kv.put("providers", [...this.#storedProviders().filter((item) => item.id !== id), next]);
+    const summary = this.providers().find((item) => item.id === id);
+    if (summary === undefined) throw new Error("Provider save failed");
+    return summary;
+  }
+
+  removeProvider(id: string): void {
+    this.ctx.storage.kv.put("providers", this.#storedProviders().filter((item) => item.id !== id));
+  }
+
+  async providerCredential(id: string): Promise<ApiKeyCredential | null> {
+    const item = this.#storedProviders().find((candidate) => candidate.id === id);
+    if (item === undefined) return null;
+    if (item.kind === "custom") {
+      if (item.iv === null || item.data === null) return null;
+      const key = await unseal(this.env, { name: `provider:${id}`, botIds: [], createdAt: item.updatedAt, iv: item.iv, data: item.data });
+      return { type: "api_key", key };
+    }
+    const key = await unseal(this.env, { name: `provider:${id}`, botIds: [], createdAt: item.updatedAt, iv: item.iv, data: item.data });
+    return item.id === "cloudflare-workers-ai" && item.accountId ? { type: "api_key", key, env: { CLOUDFLARE_ACCOUNT_ID: item.accountId } } : { type: "api_key", key };
+  }
+
+  #storedProviders(): StoredProvider[] {
+    return this.ctx.storage.kv.get<StoredProvider[]>("providers") ?? [];
+  }
+
   #mcpServers(): McpServerConfig[] {
     return [codemodeServer(this.env), ...this.#storedMcpServers()];
   }
@@ -540,6 +615,6 @@ export class User extends DurableObject<Env> {
   }
 
   #bots(): BotSummary[] {
-    return (this.ctx.storage.kv.get<StoredBotSummary[]>("bots") ?? []).map((bot) => ({ ...bot, role: bot.role ?? "", model: claudeModelId(bot.model) }));
+    return (this.ctx.storage.kv.get<StoredBotSummary[]>("bots") ?? []).map((bot) => ({ ...bot, role: bot.role ?? "" }));
   }
 }

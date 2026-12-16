@@ -65,6 +65,7 @@ export const keys = {
   ownSkills: (botId: string) => ["own-skills", botId] as const,
   secrets: ["secrets"] as const,
   apps: ["apps"] as const,
+  providers: ["providers"] as const,
 };
 
 const poll = { poll: true };
@@ -100,6 +101,7 @@ export const clisQuery = queryOptions({ queryKey: keys.clis, queryFn: api.clis }
 export const skillsQuery = queryOptions({ queryKey: keys.skills, queryFn: api.skills });
 export const secretsQuery = queryOptions({ queryKey: keys.secrets, queryFn: api.secrets });
 export const appsQuery = queryOptions({ queryKey: keys.apps, queryFn: api.apps });
+export const providersQuery = queryOptions({ queryKey: keys.providers, queryFn: api.providers });
 
 export function ownSkillsQuery(botId: string) {
   return queryOptions({ queryKey: keys.ownSkills(botId), queryFn: () => api.ownSkills(botId) });

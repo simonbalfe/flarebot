@@ -8,9 +8,10 @@ import type { ActionEntry, ApprovalSummary, ConnectionRequestSummary, SecretRequ
 import type { CatalogEntry } from "../worker/catalog";
 import type { SecretSummary } from "../worker/vault";
 import type { McpServerSummary } from "../worker/mcp";
+import type { ProviderSummary } from "../worker/providers";
 import type { BotSummary, GroupSummary } from "../worker/user";
 
-export type { ActionEntry, ApprovalSummary, ConnectionRequestSummary, RoutineSummary, SecretRequestSummary, SecretSummary };
+export type { ActionEntry, ApprovalSummary, ConnectionRequestSummary, ProviderSummary, RoutineSummary, SecretRequestSummary, SecretSummary };
 export type AppEntry = CatalogEntry & { ready: boolean; serverId: string | null; connected: boolean };
 export type { BotSummary, BotView, CliSummary, ComputerStatus, GroupSummary, GroupView, MacStatus, McpServerSummary, OwnSkill, PoolKind, SkillSummary, ThreadSummary };
 export type { TranscriptItem } from "../worker/view";
@@ -89,6 +90,10 @@ export const api = {
   setSecretAccess: (name: string, id: string, allowed: boolean) => call<void>(`/vault/${encodeURIComponent(name)}/bots/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ allowed }) }),
   deleteSecret: (name: string) => call<void>(`/vault/${encodeURIComponent(name)}`, { method: "DELETE" }),
   apps: () => call<{ apps: AppEntry[] }>("/apps"),
+  providers: () => call<{ providers: ProviderSummary[] }>("/providers"),
+  setProvider: (id: string, input: { apiKey: string; accountId?: string }) => call<{ provider: ProviderSummary }>(`/providers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) }),
+  addCustomProvider: (input: { name: string; baseUrl: string; apiKey?: string; models: string[] }) => call<{ provider: ProviderSummary }>("/providers/custom", { method: "POST", body: JSON.stringify(input) }),
+  removeProvider: (id: string) => call<void>(`/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
   addApp: (appId: string, token: string) => call<{ server: McpServerSummary }>(`/apps/${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ token }) }),
   connectServer: (serverId: string, request?: { botId: string; requestId: string }) => call<{ url: string }>(`/mcp/${encodeURIComponent(serverId)}/connect`, { method: "POST", body: JSON.stringify(request ?? {}) }),
   dismissConnection: (id: string, requestId: string) => call<void>(`${botPath(id)}/connection-requests/${encodeURIComponent(requestId)}`, { method: "DELETE" }),
