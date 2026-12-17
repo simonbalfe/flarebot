@@ -102,25 +102,46 @@ function toCookieParam(row: CookieRow, value: string): CookieParam {
   };
 }
 
-async function upload(baseUrl: string, cookies: CookieParam[]): Promise<void> {
+async function upload(baseUrl: string, cookies: CookieParam[], sessionCookie: string | null): Promise<void> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (sessionCookie !== null) headers.cookie = sessionCookie;
   const response = await fetch(`${baseUrl}/api/computer/cookies`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify({ cookies }),
   });
   if (!response.ok) throw new Error(`Import failed with HTTP ${response.status}: ${await response.text()}`);
   console.log(JSON.stringify(await response.json()));
 }
 
+function appSessionCookie(rows: CookieRow[], baseUrl: string, key: Buffer, metaVersion: number, now: number): string | null {
+  const host = new URL(baseUrl).hostname;
+  if (host === "127.0.0.1" || host === "localhost") return null;
+  const authRows = rows.filter((row) => {
+    const bare = row.host_key.replace(/^\./, "");
+    return (bare === host || host.endsWith(`.${bare}`)) && (expiresSeconds(row) ?? Infinity) > now && row.name.includes("better-auth.");
+  });
+  if (authRows.length === 0) throw new Error(`No Flarebot session cookie found in Chrome for ${host}. Sign in at ${baseUrl} in Chrome first.`);
+  return authRows.map((row) => `${row.name}=${decryptValue(row, key, metaVersion)}`).join("; ");
+}
+
 const profile = flagValue("--profile") ?? "Default";
-const domains = flagValue("--domains")?.split(",");
-const baseUrl = flagValue("--url") ?? "http://127.0.0.1:8787";
+const domains = flagValue("--domains")?.split(",").map((domain) => domain.trim()).filter(Boolean);
+const baseUrl = (flagValue("--url") ?? "http://127.0.0.1:8787").replace(/\/+$/, "");
+const appHost = new URL(baseUrl).hostname;
 const now = Date.now() / 1000;
 
 const { rows, metaVersion } = readCookieRows(profile);
-const selected = keepWithinLimit(rows.filter((row) => matchesDomains(row.host_key, domains) && (expiresSeconds(row) ?? Infinity) > now));
+const selected = keepWithinLimit(
+  rows.filter((row) => {
+    const bare = row.host_key.replace(/^\./, "");
+    if (bare === appHost || appHost.endsWith(`.${bare}`)) return false;
+    return matchesDomains(row.host_key, domains) && (expiresSeconds(row) ?? Infinity) > now;
+  }),
+);
 console.log(`${selected.length} of ${rows.length} cookies selected`);
 if (process.argv.includes("--dry-run")) process.exit(0);
 
 const key = pbkdf2Sync(readKeychainPassword(), "saltysalt", 1003, 16, "sha1");
-await upload(baseUrl, selected.map((row) => toCookieParam(row, decryptValue(row, key, metaVersion))));
+const sessionCookie = appSessionCookie(rows, baseUrl, key, metaVersion, now);
+await upload(baseUrl, selected.map((row) => toCookieParam(row, decryptValue(row, key, metaVersion))), sessionCookie);
