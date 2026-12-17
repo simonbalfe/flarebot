@@ -119,7 +119,7 @@ function appSessionCookie(rows: CookieRow[], baseUrl: string, key: Buffer, metaV
   if (host === "127.0.0.1" || host === "localhost") return null;
   const authRows = rows.filter((row) => {
     const bare = row.host_key.replace(/^\./, "");
-    return (bare === host || host.endsWith(`.${bare}`)) && (expiresSeconds(row) ?? Infinity) > now && row.name.includes("better-auth.");
+    return (bare === host || host.endsWith(`.${bare}`)) && (expiresSeconds(row) ?? Infinity) > now && (row.name.includes("better-auth.") || row.name === "CF_Authorization");
   });
   if (authRows.length === 0) throw new Error(`No Flarebot session cookie found in Chrome for ${host}. Sign in at ${baseUrl} in Chrome first.`);
   return authRows.map((row) => `${row.name}=${decryptValue(row, key, metaVersion)}`).join("; ");

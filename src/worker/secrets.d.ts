@@ -7,6 +7,8 @@ interface Env {
   FLAREBOT_MAIL_FROM: string;
   FLAREBOT_LOCAL_DEV?: string;
   FLAREBOT_API_KEY?: string;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   LANGFUSE_HOST?: string;
   LANGFUSE_PUBLIC_KEY?: string;
   LANGFUSE_SECRET_KEY?: string;

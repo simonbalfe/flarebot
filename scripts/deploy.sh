@@ -13,7 +13,8 @@ secrets_json() {
     const names = ["CLAUDE_CODE_OAUTH_TOKEN", "BETTER_AUTH_SECRET", "FLAREBOT_API_KEY", "FLAREBOT_ALLOWED_EMAILS", "FLAREBOT_MAIL_FROM", "LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
     const secrets = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     const push = { APNS_KEY_P8: process.env.FLAREBOT_APNS_KEY_P8, APNS_KEY_ID: process.env.FLAREBOT_APNS_KEY_ID, APNS_TEAM_ID: process.env.FLAREBOT_APNS_TEAM_ID, FCM_SERVICE_ACCOUNT: process.env.FLAREBOT_FCM_SERVICE_ACCOUNT };
-    console.log(JSON.stringify({ ...secrets, ...push, LANGFUSE_HOST: process.env.FLAREBOT_LANGFUSE_HOST ?? process.env.LANGFUSE_HOST, FLAREBOT_APP_URL: `https://${process.env.FLAREBOT_DOMAIN}` }));
+    const access = { CF_ACCESS_TEAM_DOMAIN: process.env.FLAREBOT_CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD: process.env.FLAREBOT_CF_ACCESS_AUD };
+    console.log(JSON.stringify({ ...secrets, ...push, ...access, LANGFUSE_HOST: process.env.FLAREBOT_LANGFUSE_HOST ?? process.env.LANGFUSE_HOST, FLAREBOT_APP_URL: `https://${process.env.FLAREBOT_DOMAIN}` }));
   '
 }
 
